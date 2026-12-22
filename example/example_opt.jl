@@ -4,6 +4,9 @@ using TASOPT
 using Printf
 using Plots
 using NLopt
+#using BenchmarkTools
+#using Profile
+#using ProfileSVG
 
 # you can optionally define
 # const tas = TASOPT 
@@ -21,9 +24,87 @@ OPRarray = []
 plot_obj = nothing
 
 # Load default aircraft model
-ac = load_default_model()
+#toml_file_name = "default_input"
+#toml_file_name = "default_regional"
+#toml_file_name = "default_wide"
+#toml_file_name = "D8_wide"
+#toml_file_name = "Double_Decker_wide"
+#toml_file_name = "cryo_input_H2"
+#toml_file_name = "cryo_input_CH4" # Tank location both
+toml_file_name = "cryo_input_CH4_front" # Tank location front
+#toml_file_name = "cryo_input_CH4_rear" # Tank location rear
+#toml_file_name = "cryo_CH4_D8_wide"
+#toml_file_name = "cryo_input_H2_CF_tank"
+#toml_file_name = "cryo_input_CH4_CF_tank"
+#toml_file_name = "cryo_input_H2_vacuum"
+#toml_file_name = "cryo_input_H2_vacuum_CF"
+#toml_file_name = "cryo_input_CH4_vacuum" # This may not solve
+#toml_file_name = "cryo_input_CH4_vacuum_CF" # This may not solve
+#toml_file_name = "cryo_input_C2H4"
+#toml_file_name = "cryo_input_C2H6"
+#toml_file_name = "ethanol_input"
+#toml_file_name = "opt_ethanol_input"
+#ac = load_default_model()
+ac = read_aircraft_model("example/defaults/" * toml_file_name * ".toml")
+
+# Optimization settings
+f_tol_rel = 1e-6
+maxeval = 5000  # Maximum number of function evaluations
+
+cryo_sensitivity_factor = 1 # 1 for normal, 2 for cryogenic sensitivity
+
 # ac.engine.model.weight_model_name = "fitzgerald_adv"
-size_aircraft!(ac)
+size_aircraft!(ac, iter=50*cryo_sensitivity_factor, printiter=false)
+
+if toml_file_name == "default_regional"
+
+    dfanmax = 1.4
+    lBFmax  = 2.0e3
+    Tt3max  = 850.0
+
+elseif toml_file_name == "default_input"
+
+    dfanmax = 2.0
+    lBFmax  = 2.6e3
+    Tt3max  = 900.0
+
+elseif toml_file_name == "default_wide" || toml_file_name == "D8_wide" || toml_file_name == "Double_Decker_wide" || toml_file_name == "cryo_CH4_D8_wide"
+
+    dfanmax = 3.5
+    lBFmax  = 3.5e3
+    Tt3max  = 950.0
+    cryo_sensitivity_factor = 4 # increase sensitivity for cryogenic fuels
+
+elseif toml_file_name == "cryo_input_H2" || toml_file_name == "cryo_input_H2_CF_tank" || toml_file_name == "cryo_input_H2_vacuum" || toml_file_name == "cryo_input_H2_vacuum_CF"
+
+    dfanmax = 2.2 # bit higher testing
+    lBFmax  = 3.0e3 # bit higher testing
+    Tt3max  = 950 # debugging test --- also update the climb gradient goal in the input file
+    cryo_sensitivity_factor = 4 # increase sensitivity for cryogenic fuels
+
+elseif toml_file_name == "cryo_input_CH4" || toml_file_name == "cryo_input_CH4_CF_tank" || toml_file_name == "cryo_input_CH4_vacuum" || toml_file_name == "cryo_input_CH4_vacuum_CF" || toml_file_name == "cryo_input_CH4_front" || toml_file_name == "cryo_input_CH4_rear"
+
+    dfanmax = 2.2 # bit higher testing
+    lBFmax  = 3.0e3 # bit higher testing
+    Tt3max  = 950 # debugging test --- also update the climb gradient goal in the input file
+    cryo_sensitivity_factor = 4 # increase sensitivity for cryogenic fuels
+
+elseif toml_file_name == "cryo_input_C2H4" || toml_file_name == "cryo_input_C2H6"
+
+    dfanmax = 2.2 # bit higher testing
+    lBFmax  = 3.0e3 # bit higher testing
+    Tt3max  = 950 # debugging test --- also update the climb gradient goal in the input file
+    cryo_sensitivity_factor = 4 # increase sensitivity for cryogenic fuels
+
+elseif toml_file_name == "ethanol_input" || toml_file_name == "opt_ethanol_input"
+
+    dfanmax = 2.0
+    lBFmax  = 2.6e3
+    Tt3max  = 900.0
+
+end
+
+
 
 # For constraint logging
 struct Constraint
@@ -57,9 +138,12 @@ function obj(x, grad)
     ac.pare[iepilc, ipcruise1, 1] = 3.0          # Low pressure compressor pressure ratio (fixed)
     ac.pare[ieBPR, ipcruise1, 1] = x[14] # Bypass ratio
 
+    # Wing dihedral (add 15th design variable): only affects sizing with landing_gear_model = "historical_correlations"
+    # ac.landing_gear.wing_dihedral_angle = deg2rad(x[15])    # Main wing dihedral angle [deg]
+
     # Size aircraft with new parameters
     try
-        TASOPT.size_aircraft!(ac, iter=50, printiter=false)
+        TASOPT.size_aircraft!(ac, iter=50*cryo_sensitivity_factor, printiter=false)
     catch e
         println("Aircraft sizing failed: $e")
         return 1e10  # Return large penalty value
@@ -98,7 +182,7 @@ function obj(x, grad)
     end
 
     # 3. Maximum turbine temperature constraint
-    Tt3max = 900.0  # [K]
+    #Tt3max = 900.0  # [K]
     Tt3 = maximum(ac.pare[ieTt3, :, 1])
     if Tt3 > Tt3max
         constraint = Tt3/Tt3max - 1.0
@@ -138,7 +222,7 @@ function obj(x, grad)
     # end
 
     # 7. Maximum fan diameter constraint
-    dfanmax = 2.0  # [m]
+    #dfanmax = 3.5  # [m]
     dfan = ac.parg[igdfan]
     if dfan > dfanmax
         constraint = dfan/dfanmax - 1.0
@@ -148,7 +232,7 @@ function obj(x, grad)
     end
 
     lBF = ac.parm[imlBF] # [m]
-    lBFmax = 2.4e3
+    #lBFmax = 3.5e3
     if lBF > lBFmax
         constraint = lBF/lBFmax - 1.0
         penalty = ac.parg[igWpay] * constraint^2
@@ -211,10 +295,11 @@ function obj(x, grad)
 end
 
 # Design variable bounds and initial values
-# Variables: [AR, CL, sweep, altitude, λ_in, λ_out, t/c_root, t/c_span, rcls, rclt, Tt4, π_hc, π_f, BPR]
+# Variables: [AR, CL, sweep, altitude, λ_in, λ_out, t/c_root, t/c_span, rcls, rclt, Tt4, π_hc, π_f, BPR]  (15th, optional: dihedral)
 
-lower = [6.0,  0.45, 25.0, 10000.0, 0.65, 0.1,  0.125, 0.125, 0.9,  0.7,  1400.0, 10.0, 1.25, 1.0]
-upper = [18.0, 0.75, 30.0, 20000.0, 0.85, 0.4,  0.15,  0.15,  1.3,  1.0,  1650.0, 15.0, 2.0, 20.0]
+# For dihedral, append 0.0 (lower), 10.0 (upper) and 0.5 (initial step) to the arrays below
+lower = [6.0,  0.45, 25.0,  8000.0, 0.65, 0.1,  0.125, 0.125, 0.9,  0.7,  1300.0, 10.0, 1.1,  1.0]
+upper = [18.0, 0.75, 30.0, 20000.0, 0.85, 0.4,  0.15,  0.15,  1.3,  1.0,  1650.0, 15.0, 4.0, 20.0]
 
 # Set initial values based on default aircraft or user specification
 initial = [
@@ -232,6 +317,7 @@ initial = [
     ac.pare[iepihc, ipcruise1, 1],                         # Current π_hc
     ac.pare[iepif, ipcruise1, 1],                          # Current π_f
     ac.pare[ieBPR, ipcruise1, 1],                          # Current BPR
+    # rad2deg(ac.landing_gear.wing_dihedral_angle),        # Current wing dihedral [deg]
 ]
 
 # Ensure initial values are within bounds
@@ -240,12 +326,10 @@ for i in 1:length(initial)
 end
 
 # Initial step sizes for optimization
-initial_dx = [0.5, 0.05, 0.1, 200.0, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 100.0, 0.5, 0.05, 1.0]
+initial_dx = [0.5, 0.05, 0.1, 200.0, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 100.0, 0.5, 0.05, 1.0]/cryo_sensitivity_factor
 
 println(length(initial), length(initial_dx), length(upper), length(lower))
-# Optimization settings
-f_tol_rel = 1e-6
-maxeval = 1000  # Maximum number of function evaluations
+
 
 # Set up NLopt optimizer
 opt = NLopt.Opt(:LN_NELDERMEAD, length(initial))
@@ -262,6 +346,7 @@ opt.initial_step = initial_dx
 opt.ftol_rel = f_tol_rel
 opt.maxeval = maxeval
 
+#=
 # Print optimization setup
 println("="^60)
 println("TASOPT.jl Optimization Setup")
@@ -275,36 +360,77 @@ for (i, val) in enumerate(initial)
     println("  x[$i] = $(round(val, digits=3)) ∈ [$(lower[i]), $(upper[i])]")
 end
 println("="^60)
+=#
 
-# Run optimization
+# Run optimization with profiling
 println("Starting optimization...")
-(optf, optx, ret) = NLopt.optimize(opt, initial)
+#Profile.clear()
+#@profile begin
+    opt_time = @elapsed begin
+        (optf, optx, ret) = NLopt.optimize(opt, initial)
+    end
+#end
+println("Optimization completed in $(round(opt_time, digits=2)) seconds.")
 
-# opt_time = @elapsed begin
-#     try
-#         (optf, optx, ret) = NLopt.optimize(opt, initial)
-#     catch e
-#         println("Optimization failed: $e")
-#         optf, optx, ret = Inf, initial, :FAILURE
-#     end
-# end
+#=
+# Generate profiling reports
+println("\nGenerating profiling reports...")
 
-# numevals = opt.numevals
+# Create output directory for profiling results
+profiledir = "./example/profiling/"
+if !isdir(profiledir)
+    mkpath(profiledir)
+    println("Created profiling output directory: $profiledir")
+end
 
-# # Print results
-# println("="^60)
-# println("Optimization Results")
-# println("="^60)
-# println("Final objective value: $(round(optf, digits=6))")
-# println("Optimization return code: $ret")
-# println("Number of function evaluations: $numevals")
-# println("Total optimization time: $(round(opt_time/60, digits=2)) minutes")
-# println("Optimal design variables:")
-# for (i, val) in enumerate(optx)
-#     println("  x[$i] = $(round(val, digits=4))")
-# end
-# println("="^60)
+# Generate flame graph (SVG)
+try
+    svg_file = joinpath(profiledir, "flame_graph.svg")
+    ProfileSVG.save(svg_file)
+    println("✓ Saved flame graph: $svg_file")
+    println("  Open this file in a web browser to visualize the call stack.")
+catch e
+    println("⚠ Could not generate flame graph: $e")
+end
 
+# Print profile statistics to console
+try
+    println("\n" * "="^60)
+    println("Profile Statistics")
+    println("="^60)
+    Profile.print(format=:flat, maxdepth=10)
+    println("="^60)
+catch e
+    println("⚠ Could not print profile statistics: $e")
+end
+=#
+using Plots
+# Each input file gets its own results subfolder
+resultsdir = joinpath("example", "results", toml_file_name)
+mkpath(resultsdir)
+
+p = TASOPT.stickfig(ac)
+savefig(p, joinpath(resultsdir, "stickfig_" * toml_file_name * ".png"))
+sv = TASOPT.side_view(ac)
+savefig(sv, joinpath(resultsdir, "stickfig_sv_" * toml_file_name * ".png"))
+fv = TASOPT.front_view(ac)
+savefig(fv, joinpath(resultsdir, "stickfig_fv_" * toml_file_name * ".png"))
+
+#=
+# Print results
+println("="^60)
+println("Optimization Results")
+println("="^60)
+println("Final objective value: $(round(optf, digits=6))")
+println("Optimization return code: $ret")
+println("Number of function evaluations: $(opt.numevals)")
+println("Total optimization time: $(round(opt_time/60, digits=2)) minutes")
+println("Optimal design variables:")
+for (i, val) in enumerate(optx)
+    println("  x[$i] = $(round(val, digits=4))")
+end
+println("="^60)
+=#
 # # Create output directory
 # savedir = "./example/optimization/"
 # if !isdir(savedir)

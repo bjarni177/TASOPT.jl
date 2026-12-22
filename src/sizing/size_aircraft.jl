@@ -526,7 +526,17 @@ function _size_aircraft!(ac; itermax=35,
         if !(options.has_wing_fuel) #If fuel is stored in the fuselage
             
             #Size fuel tank and calculate weight
-            tanksize!(ac)
+            if printiter
+                println("\n[DEBUG iterw=$iterw] Before tanksize!: Wfuel=$(round(parg[igWfuel]/1e3,digits=2)) kN, WMTO=$(round(parg[igWMTO]/1e3,digits=2)) kN")
+            end
+            tanksize!(ac)            
+            if printiter
+                Wftank_now = parg[igWftank]
+                Wfuel_now  = parg[igWfuel]
+                WMTO_now   = parg[igWMTO]
+                ltank_now  = parg[iglftank]
+                println("[DEBUG iterw=$iterw] After  tanksize!: Wftank=$(round(Wftank_now/1e3,digits=2)) kN (ftank=$(round(Wftank_now/WMTO_now,digits=4))), ltank=$(round(ltank_now,digits=2)) m, Wfuel=$(round(Wfuel_now/1e3,digits=2)) kN")
+            end
 
             # Update fuselage according to tank requirements
             update_fuse!(ac) #update fuselage length to accommodate tank; boundary layer also recalculated
@@ -777,7 +787,7 @@ function update_WMTO!(ac, rlx)
            flgnose + flgmain + ftank + ftesys
 
     if (fsum >= 1.0)
-        @error "Something is wrong!! fsum ≥ 1.0"
+        @error "Something is wrong!! fsum ≥ 1.0  (fwing=$fwing fstrut=$fstrut fhtail=$fhtail fvtail=$fvtail feng=$feng ffuel=$ffuel ftank=$ftank ftesys=$ftesys flgnose=$flgnose flgmain=$flgmain fHPE=$(fuse.HPE_sys.W))"
     end
 
 end
@@ -817,7 +827,7 @@ function update_weights!(ac, rlx)
            flgnose + flgmain + ftank + ftesys
 
     if (fsum ≥ 1.0)
-        @error "SOMETHING IS WRONG fsum ≥ 1"
+        @error "SOMETHING IS WRONG fsum ≥ 1  (fwing=$fwing fstrut=$fstrut fhtail=$fhtail fvtail=$fvtail feng=$feng ffuel=$ffuel ftank=$ftank ftesys=$ftesys flgnose=$flgnose flgmain=$flgmain fHPE=$(fuse.HPE_sys.W))"
     end
 
     # WMTO = rlx*(Wpay + Wfuse + Wtesys + Wftank)/(1.0-fsum) + (1.0-rlx)*WMTO

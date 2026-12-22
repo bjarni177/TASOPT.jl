@@ -2153,7 +2153,7 @@ function side_view(ac::aircraft;
         plot!(plot_obj, [xnose, xend], [z_ann, z_ann]; lw = 1.5, color = :black)
         scatter!(plot_obj, [xnose, xend], [z_ann, z_ann];
                  yerror = abs(z_ann)*0.07, markersize = 0)
-        annotate!(plot_obj, (xnose + xend)*0.5, z_ann*1.1,
+        annotate!(plot_obj, (xnose + xend)*0.5, z_ann*1.28,
                   text("ℓ = $(round(xend - xnose, digits=1)) m",
                        label_fs, :center, :top))
 
@@ -2172,6 +2172,7 @@ function side_view(ac::aircraft;
     title!(plot_obj, "Side View — $(ac.name)"; fontsize = label_fs)
 
     z_top = max(zv_tip * 1.15, Rfuse * 1.5)
+    annotate_dims && (z_top = max(z_top, 1.5 * maximum(zv_poly)))  # keep the ℓ label below the title
     z_bot_lim = min((Rfuse + dRfuse) * -1.8, minimum(ze_poly_ref)*1.1)
     ylims!(plot_obj, z_bot_lim, z_top)
     xlims!(plot_obj, xnose - 2.0, xend + 2.0)
@@ -2509,6 +2510,7 @@ function front_view(ac::aircraft;
 
     y_lim = b/2 * 1.12
     z_top = max(z_vtip * 1.15, Rfuse * 1.5)
+    annotate_dims && (z_top = max(z_top, 1.5 * maximum(zv_poly)))  # keep the span label below the title
     z_bot_lim = min((Rfuse + dRfuse) * -1.9, (z_eng_ctr .- (D_eng/2))*1.1)
     ylims!(plot_obj, z_bot_lim, z_top)
     xlims!(plot_obj, -y_lim, y_lim)
