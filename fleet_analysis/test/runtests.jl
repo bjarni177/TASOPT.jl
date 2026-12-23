@@ -11,4 +11,5 @@ include("../lib/offdesign.jl")
     include("test_case_io.jl")
     include("test_optimize_design.jl")
     include("test_offdesign.jl")
+    include("test_save_case.jl")
 end
