@@ -356,9 +356,8 @@ function _size_aircraft!(ac; itermax=35,
         dyWinn, dyWout = wing.inboard.dyW, wing.outboard.dyW
         rhofuel = !(options.has_wing_fuel) ? 0.0 : parg[igrhofuel]
 
-        # One engine per wing at the span break ηs (as in TASOPT 2.16 surfw.f).
-        # dyeinn is its moment arm about the wing root station ηo [m]: y_e - y_o = (b/2)(ηs - ηo)
-        dyeinn = 0.5 * wing.layout.span * (wing.layout.ηs - wing.layout.ηo)
+        # One engine per wing at η_engine, or at the span break ηs if not set (as in TASOPT 2.16 surfw.f)
+        neinn, dyeinn, neout, dyeout = wing_engine_arms(wing)
 
         # Call wing_weights function
         Wwing,Wsinn,Wsout,
@@ -366,7 +365,7 @@ function _size_aircraft!(ac; itermax=35,
         Wfcen,Wfinn,Wfout,
         dxWfinn,dxWfout,
         dyWfinn,dyWfout,lstrutp = wing_weights!(wing, po, γt, γs,
-                                            Nlift, Weng1, 0, 0.0, 1, dyeinn,
+                                            Nlift, Weng1, neout, dyeout, neinn, dyeinn,
                                             parg[igsigfac], rhofuel)
 
         # Calculate fuel weight if stored in wings
@@ -444,6 +443,15 @@ function _size_aircraft!(ac; itermax=35,
             parg[igCMVf1] = fuse.volume/CLα
         #else, the offline specified value is kept
         end 
+
+        # With η_engine set, the engine follows the span and the swept wing box
+        if wing.η_engine > 0.0
+            parg[igyeng] = wing.η_engine * wing.layout.span / 2
+            yeng = parg[igyeng]
+            parg[igdxeng2wbox] = wing.dx_engine -
+                tand(wing.layout.sweep) * max(yeng - wing.layout.root_span / 2, 0.0)
+            parg[igxeng] = wing.layout.box_x - parg[igdxeng2wbox]
+        end
 
         # Size HT
         if (iterw <= 2 && initwgt == 0)

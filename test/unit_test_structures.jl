@@ -631,3 +631,69 @@ end
 end
 
 end
+
+@testset "engine spanwise location" begin
+    @testset "dx_engine is read relative to the local wing box" begin
+        ac = load_default_model()
+        # default_input.toml: x_wing_box, x_engines, y_critical_engines, center_box_halfspan, sweep
+        box_x, x_eng, y_eng, yo, sweep = 57ft_to_m, 52ft_to_m, 16ft_to_m, 71in_to_m, 26.0
+        @test ac.wing.dx_engine ≈ box_x - x_eng + tand(sweep) * (y_eng - yo)
+    end
+
+    @testset "wing_engine_arms" begin
+        wing = load_default_model().wing
+        wing.layout.span = 35.0 # not known before sizing
+        half_span = wing.layout.span / 2
+        ηo, ηs = wing.layout.ηo, wing.layout.ηs
+        arms(η_engine) = (wing.η_engine = η_engine; TASOPT.structures.wing_engine_arms(wing))
+
+        # Inboard of the break
+        η_inboard = (ηo + ηs) / 2
+        inboard = arms(η_inboard)
+        @test (inboard.neinn, inboard.neout, inboard.dyeout) == (1, 0, 0.0)
+        @test inboard.dyeinn ≈ half_span * (η_inboard - ηo)
+
+        # Exactly at the break
+        at_break = arms(ηs)
+        @test (at_break.neinn, at_break.neout, at_break.dyeout) == (1, 0, 0.0)
+        @test at_break.dyeinn ≈ half_span * (ηs - ηo)
+
+        # Outboard of the break
+        outboard = arms(0.6)
+        @test (outboard.neinn, outboard.dyeinn, outboard.neout) == (0, 0.0, 1)
+        @test outboard.dyeout ≈ half_span * (0.6 - ηs)
+
+        # Inboard of the wing root station
+        @test arms(ηo / 2).dyeinn == 0.0
+
+        # Not set: the engine is at the break
+        @test arms(0.0) == at_break
+    end
+
+    @testset "landing gear length follows the engine spanwise location" begin
+        ac = load_default_model()
+        lg = ac.landing_gear
+        lg.model = "historical_correlations"
+        lg.tailstrike_angle = 10*pi/180
+        lg.wing_dihedral_angle = 6*pi/180
+        lg.engine_ground_clearance = 20*in_to_m
+        ac.parg[igWMTO] = 80e4
+        ac.parg[igxCGaft] = 30
+        ac.pare[ieu0,iprotate,1] = 70
+        ac.parg[igdfan] = 1.5
+        ac.wing.layout.span = 40
+
+        half_span = ac.wing.layout.span / 2
+        ηs = ac.wing.layout.ηs
+        nose_length(η_engine) = (ac.wing.η_engine = η_engine; TASOPT.size_landing_gear!(ac); lg.nose_gear.length)
+
+        l_break = nose_length(ηs)
+        l_outboard = nose_length(0.6)
+
+        # The engine clearance, not the tailstrike, sets the nose gear length at the break
+        l_clearance = lg.engine_ground_clearance + ac.parg[igdfan] - ηs * half_span * tan(lg.wing_dihedral_angle)
+        @test l_break ≈ l_clearance
+        # Moving the engine outboard shortens the gear by the dihedral rise of the wing
+        @test l_break - l_outboard ≈ (0.6 - ηs) * half_span * tan(lg.wing_dihedral_angle)
+    end
+end

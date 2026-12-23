@@ -32,7 +32,8 @@ function size_landing_gear!(ac)
         l_tailstrike = (fuse.layout.x_end - x_lg) * tan(tailstrike_angle) - 2*fuse.layout.radius
 
         #Next, find the nose length that gives desired engine ground clearance
-        yeng = wing.layout.ηs * wing.layout.span / 2
+        η_engine = wing.η_engine > 0.0 ? wing.η_engine : wing.layout.ηs
+        yeng = η_engine * wing.layout.span / 2
         ground_clearance = landing_gear.engine_ground_clearance
         dihedral_angle = landing_gear.wing_dihedral_angle
         Deng = parg[igdfan]

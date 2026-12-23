@@ -597,6 +597,13 @@ readwing(x) = read_input(x, wing_i, dwing)
         @warn "ηs set to $(wing.layout.ηs)"
     end
 
+    # Optional, so not read with `readwing`, which would require a default value
+    if haskey(wing_i, "engine_location")
+        η_engine = wing_i["engine_location"]
+        0 < η_engine <= 1 || error("engine_location must be 0 < engine_location <= 1, got $η_engine")
+        wing.η_engine = η_engine
+    end
+
     wing.layout.root_span = 2*Distance(readwing("center_box_halfspan"))
     wing.inboard.cross_section.width_to_chord  = readwing("box_width_to_chord")
     wing.outboard.cross_section.width_to_chord  = readwing("box_width_to_chord")
@@ -612,6 +619,9 @@ readwing(x) = read_input(x, wing_i, dwing)
     wing.layout.z = Distance(readwing("z_wing"))
 
     parg[igdxeng2wbox] = wing.layout.box_x - parg[igxeng] #TODO add this as a function of wing
+    # x_engines is the engine position at y_critical_engines with the input sweep
+    wing.dx_engine = parg[igdxeng2wbox] +
+        tand(wing.layout.sweep) * max(parg[igyeng] - wing.layout.root_span / 2, 0.0)
 
     ## Strut details only used if has_strut is true
     if wing.has_strut

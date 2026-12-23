@@ -74,6 +74,12 @@ $TYPEDFIELDS
     """Tip lift roll-off factor"""
     tip_lift_loss::Float64 = 0.0
 
+    """Engine spanwise location η = y/(b/2); 0 = not set"""
+    η_engine::Float64 = 0.0
+
+    """Distance of the engine ahead of the local (swept) wing box axis [m]"""
+    dx_engine::Float64 = 0.0
+
     """Mean Aerodynamic Chord"""
     mean_aero_chord::Float64 = 0.0
 

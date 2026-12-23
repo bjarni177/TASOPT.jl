@@ -188,3 +188,58 @@ end
         @test 0.8 < ac.parg[igWMTO] / ac_alu.parg[igWMTO] < 1.05
     end
 end #testset "Composite example input"
+
+@testset "Engine spanwise location sizing" verbose=true begin
+    include(__TASOPTindices__)
+
+    function size_with_engine(; η_engine=0.0, ηs=nothing, sweep=nothing)
+        ac = load_default_model()
+        ac.wing.η_engine = η_engine
+        isnothing(ηs) || (ac.wing.layout.ηs = ηs)
+        isnothing(sweep) || (ac.wing.layout.sweep = sweep)
+        size_aircraft!(ac; printiter=false)
+        return ac
+    end
+
+    @testset "engine-out moment arm follows η_engine" begin
+        ac = size_with_engine(η_engine=0.25)
+        @test ac.parg[igyeng] ≈ 0.25 * ac.wing.layout.span / 2
+    end
+
+    @testset "engine does not follow the wing break" begin
+        ac_default_break = size_with_engine(η_engine=0.25)
+        ac_outboard_break = size_with_engine(η_engine=0.25, ηs=0.6)
+        for ac in (ac_default_break, ac_outboard_break)
+            @test TASOPT.structures.wing_engine_arms(ac.wing).dyeinn ≈
+                ac.wing.layout.span / 2 * (0.25 - ac.wing.layout.ηo)
+        end
+
+        # An engine inboard of the break gives less bending relief than one at the break
+        ac_engine_at_break = size_with_engine(ηs=0.6)
+        @test ac_outboard_break.wing.weight > ac_engine_at_break.wing.weight
+    end
+
+    # Engine x position: a constant dx_engine ahead of the swept wing box axis at the engine
+    function x_engine_on_swept_wing(ac)
+        wing = ac.wing
+        dy = max(ac.parg[igyeng] - wing.layout.root_span / 2, 0.0)
+        return wing.layout.box_x + tand(wing.layout.sweep) * dy - wing.dx_engine
+    end
+
+    @testset "engine x position follows the wing sweep" begin
+        dx_engine_read = load_default_model().wing.dx_engine
+        for sweep in (20.0, 32.0)
+            ac = size_with_engine(η_engine=0.4, sweep=sweep)
+            @test ac.wing.dx_engine == dx_engine_read
+            @test ac.parg[igxeng] ≈ x_engine_on_swept_wing(ac)
+        end
+    end
+
+    @testset "moving the engine outboard moves it aft of the wing box" begin
+        ac_inboard = size_with_engine(η_engine=0.25)
+        ac_outboard = size_with_engine(η_engine=0.45)
+        Δy_eng = ac_outboard.parg[igyeng] - ac_inboard.parg[igyeng]
+        @test ac_inboard.parg[igdxeng2wbox] - ac_outboard.parg[igdxeng2wbox] ≈
+            tand(ac_inboard.wing.layout.sweep) * Δy_eng
+    end
+end

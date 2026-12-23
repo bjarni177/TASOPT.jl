@@ -209,6 +209,9 @@ function save_aircraft_model(ac::TASOPT.aircraft=TASOPT.read_aircraft_model(),
         d_wing["inner_panel_taper_ratio"] = wing.inboard.λ
         d_wing["outer_panel_taper_ratio"] = wing.outboard.λ
         d_wing["panel_break_location"] = wing.layout.ηs
+        if wing.η_engine > 0.0
+            d_wing["engine_location"] = wing.η_engine
+        end
 
         d_wing["center_box_halfspan"] = wing.layout.root_span/2
         d_wing["box_width_to_chord"] = wing.inboard.cross_section.width_to_chord

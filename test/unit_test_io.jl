@@ -87,8 +87,8 @@
     @test size(csv1,1) == 4 #4 rows w default indices
     @test size(csv2,1) == 1 #1 row with addl indices (all)
 
-    @test length(csv1[1]) == 805 # = entries w/ full ac `struct` and in default_output_indices
-    @test length(csv2[1]) == 1153 # = entries w/ full ac `struct` and all output_indices
+    @test length(csv1[1]) == 807 # = entries w/ full ac `struct` and in default_output_indices
+    @test length(csv2[1]) == 1155 # = entries w/ full ac `struct` and all output_indices
 
     #test the nested vectors within par arrays
     #a: row 1 in both csvs matches the design cruise point/mission 
@@ -243,3 +243,74 @@ end #testset "io"
         @test occursin("monocoque", sprint(showerror, err_arch))
     end
 end #testset "Composite tank input parsing"
+
+@testset "Engine location input and output" begin
+    default_input = joinpath(TASOPT.__TASOPTroot__, "../example/defaults/default_input.toml")
+
+    function read_with_engine_location(value)
+        input = TASOPT.TOML.parsefile(default_input)
+        input["Wing"]["engine_location"] = value
+        mktempdir() do dir
+            path = joinpath(dir, "engine_location.toml")
+            open(io -> TASOPT.TOML.print(io, input), path, "w")
+            read_aircraft_model(path)
+        end
+    end
+
+    # Saves the model and returns the written [Wing] table and the re-read aircraft
+    function save_and_reread(ac)
+        mktempdir() do dir
+            path = joinpath(dir, "engine_location_saved.toml")
+            save_aircraft_model(ac, path)
+            TASOPT.TOML.parsefile(path)["Wing"], read_aircraft_model(path)
+        end
+    end
+
+    @testset "engine_location is read and survives save and read" begin
+        ac = read_with_engine_location(0.4321)
+        @test ac.wing.η_engine == 0.4321
+        saved_wing, ac_reread = save_and_reread(ac)
+        @test saved_wing["engine_location"] == 0.4321
+        @test ac_reread.wing.η_engine == 0.4321
+
+        @test read_with_engine_location(1.0).wing.η_engine == 1.0
+    end
+
+    @testset "dx_engine of a sized aircraft survives save and read" begin
+        ac = load_default_model()
+        ac.wing.η_engine = 0.4
+        size_aircraft!(ac; printiter=false)
+        _, ac_reread = save_and_reread(ac)
+        @test ac_reread.wing.dx_engine ≈ ac.wing.dx_engine
+    end
+
+    @testset "missing engine_location stays unset and is not written" begin
+        ac = load_default_model()
+        @test ac.wing.η_engine == 0.0
+        saved_wing, ac_reread = save_and_reread(ac)
+        @test !haskey(saved_wing, "engine_location")
+        @test ac_reread.wing.η_engine == 0.0
+    end
+
+    @testset "engine_location outside (0, 1] is an error" begin
+        for value in (0.0, -0.2, 1.5)
+            message = try
+                read_with_engine_location(value)
+                "no error"
+            catch err
+                sprint(showerror, err)
+            end
+            @test occursin("engine_location", message) && occursin(string(value), message)
+        end
+    end
+
+    @testset "quicksave and quickload keep η_engine" begin
+        ac = load_default_model()
+        ac.wing.η_engine = 0.4321
+        mktempdir() do dir
+            path = joinpath(dir, "engine_location.jld2")
+            quicksave_aircraft(ac, path)
+            @test quickload_aircraft(path).wing.η_engine == 0.4321
+        end
+    end
+end

@@ -1743,8 +1743,8 @@ Wing-mounted engine positions used by **both** [`side_view`](@ref) and
   • `z_ctr` : nacelle centre height, following the wing dihedral
 
 Spanwise positions:
-  • 2-engine aircraft: single engine per wing at the structural break (ηs·b/2)
-  • 4-engine aircraft: inner at ηs·b/2, outer at twice that distance from the centreline
+  • 2-engine aircraft: single engine per wing at ηe·b/2, with ηe = `wing.η_engine` if set, else the structural break ηs
+  • 4-engine aircraft: inner at ηe·b/2, outer at twice that distance from the centreline
                        (TEMPORARY APPROXIMATION, same as in `size_aircraft!` for
                        `wing_weights!`; independent of `y_critical_engines`, which is
                        only used for the OEI yaw moment)
@@ -1756,7 +1756,7 @@ function _engine_layout(ac)
     b    = wing.layout.span
     bo   = wing.layout.root_span
     zw   = wing.layout.z
-    ηs   = wing.layout.ηs
+    ηe   = wing.η_engine > 0.0 ? wing.η_engine : wing.layout.ηs
     D    = parg[igdfan]
     neng_wing = Int(round(parg[igneng])) ÷ 2
 
@@ -1765,9 +1765,9 @@ function _engine_layout(ac)
     y_root = bo / 2
 
     if neng_wing == 1
-        ys = [ηs * b / 2]
+        ys = [ηe * b / 2]
     elseif neng_wing == 2
-        y_eng1 = ηs * b / 2
+        y_eng1 = ηe * b / 2
         ys = [y_eng1, 2*y_eng1]
         if abs(ys[2] - ys[1]) < D
             @warn "Engine layout: the two engines on each wing overlap " *

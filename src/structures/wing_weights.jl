@@ -71,6 +71,30 @@ function size_wing_section!(section, sweep, sigfac)
 end
 
 """
+    wing_engine_arms(wing)
+
+Number of engines per wing inboard and outboard of the wing break, and their spanwise
+moment arms, as used by [`wing_weights!`](@ref). The engine is at `wing.η_engine` if set,
+otherwise at the wing break ηs.
+
+!!! details "🔃 Inputs and Outputs"
+    **Inputs:**
+    - `wing::TASOPT.structures.Wing`: Wing structure.
+
+    **Outputs:** `(neinn, dyeinn, neout, dyeout)`, with `dyeinn` measured from the wing root
+    station ηo and `dyeout` from the wing break ηs [m].
+"""
+function wing_engine_arms(wing)
+    half_span = 0.5 * wing.layout.span
+    η = wing.η_engine > 0.0 ? wing.η_engine : wing.layout.ηs
+    if η <= wing.layout.ηs
+        return (neinn = 1, dyeinn = max(half_span * (η - wing.layout.ηo), 0.0), neout = 0, dyeout = 0.0)
+    else
+        return (neinn = 0, dyeinn = 0.0, neout = 1, dyeout = half_span * (η - wing.layout.ηs))
+    end
+end # wing_engine_arms
+
+"""
     wing_weights!(wing, po, gammat, gammas, 
        Nload, We, neout, dyeout, neinn, dyeinn, sigfac, rhofuel; n_wings=2.0)
 
