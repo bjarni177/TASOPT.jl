@@ -19,7 +19,9 @@ and iterates until the MTOW converges to within a specified tolerance. Formerly,
     - Engine-specific parameters 
 
     **Outputs:**
-    - No explicit outputs. Computed quantities are saved to `par` arrays of `aircraft` model.
+    - `converged::Bool`: `true` if the weight loop and all engine points converged, the last weight fractions were valid
+      and the spar caps of the wing and tails fit in their sparboxes.
+      Computed quantities are saved to `par` arrays of `aircraft` model.
 """
 function _size_aircraft!(ac; itermax=35,
     wrlx1=0.5, wrlx2=0.9, wrlx3=0.5, initwgt=false, initializes_engine=true, 
@@ -168,6 +170,7 @@ function _size_aircraft!(ac; itermax=35,
     WMTO2 = 0.0
     WMTO3 = 0.0 
     Lconv = false
+    valid_weight_fractions = true
 
     # Initialize wing layout parameters for first iteration
     wing.layout.span= wing.layout.S = 0.0
@@ -271,7 +274,7 @@ function _size_aircraft!(ac; itermax=35,
 
         else
             # Call a better update_weights! function
-            update_WMTO!(ac, rlx)
+            valid_weight_fractions = update_WMTO!(ac, rlx)
 
             parm[imWTO] = parg[igWMTO]
             parm[imWfuel] = parg[igWfuel]
@@ -742,10 +745,16 @@ function _size_aircraft!(ac; itermax=35,
                         Ldebug = Ldebug)
 
     #Check if all engine points have converged, warn if not
-    check_engine_convergence_failure(pare)
+    engines_converged = check_engine_convergence_failure(pare)
     
     #Warn user if HX effectiveness is overwritten
     check_HX_overwriting(eng.heat_exchangers) 
+
+    # checked on the final surfaces only, as caps may overlap in early iterations and recover
+    caps_fit = all(caps_fit_in_box, (wing, htail, vtail))
+    caps_fit || @warn "Spar caps do not fit in the sparbox of the wing, htail or vtail"
+
+    return Lconv && engines_converged && valid_weight_fractions && caps_fit
 end
 
 #TODO: update_WMTO! and update_weights! docstrings need full description
@@ -754,6 +763,7 @@ end
 
 update_WMTO! updates the max takeoff weight of the aircraft (WMTO). Uses relaxation factor rlx.
 Formerly, `Wupdate0!()`.
+Returns `false` if the weight fractions sum to 1 or more, `true` otherwise.
 """
 function update_WMTO!(ac, rlx)
     parg, options, fuse, fuse_tank, wing, htail, vtail, engine, landing_gear = unpack_ac_components(ac)
@@ -798,6 +808,7 @@ function update_WMTO!(ac, rlx)
         @error "Something is wrong!! fsum ≥ 1.0  (fwing=$fwing fstrut=$fstrut fhtail=$fhtail fvtail=$fvtail feng=$feng ffuel=$ffuel ftank=$ftank ftesys=$ftesys flgnose=$flgnose flgmain=$flgmain fHPE=$(fuse.HPE_sys.W))"
     end
 
+    return fsum < 1.0
 end
 
 

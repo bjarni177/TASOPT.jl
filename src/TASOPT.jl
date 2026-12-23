@@ -132,18 +132,20 @@ RSL = pSL / (ρSL * TSL)
         printiter=true, saveOD=false)
 
 sizes the given `aircraft` instance. A light wrapper around the `_size_aircraft!` function, which does the actual work.
+Returns `true` if the weight loop and all engine points converged, the weight fractions are valid and the spar caps
+fit in their sparboxes, `false` otherwise.
 """
 function size_aircraft!(ac::aircraft; iter=35, initwgt=false, Ldebug=false,
         printiter=true)
 
     Ldebug && println("Max weight iterations = $iter")
-    _size_aircraft!(ac, itermax = iter, initwgt = initwgt,
+    converged = _size_aircraft!(ac, itermax = iter, initwgt = initwgt,
         Ldebug = Ldebug, printiter = printiter)
 
     #if sized properly, mark as such
     #TODO: apply logic and exit codes to make check more robust
     ac.is_sized .= true
-    ;
+    return converged
 end # size_aircraft!
 
 end # module TASOPT

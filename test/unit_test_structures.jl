@@ -697,3 +697,28 @@ end
         @test l_break - l_outboard ≈ (0.6 - ηs) * half_span * tan(lg.wing_dihedral_angle)
     end
 end
+
+@testset "infeasible sizing inputs throw" begin
+    st = TASOPT.structures
+
+    @testset "tail_loading! rejects negative area" begin
+        htail = deepcopy(ac_test.htail)
+        po, b = TASOPT.aerodynamics.tail_loading!(htail, 42.443587259163984, 12692.519555311032)
+        @test isfinite(po) && isfinite(b) && b > 0
+        @test_throws r"negative tail area" TASOPT.aerodynamics.tail_loading!(htail, -1.0, 12692.519555311032)
+    end
+end
+
+@testset "caps_fit_in_box" begin
+    st = TASOPT.structures
+    for surface in (wing, htail)
+        @test st.caps_fit_in_box(surface) === true
+        for name in (:inboard, :outboard), use_nan in (false, true)
+            bad = deepcopy(surface)
+            section = getfield(bad, name)
+            _, h_rms = st.get_average_sparbox_heights(section.cross_section)
+            section.caps.thickness = use_nan ? NaN : 1.01 * h_rms / 2
+            @test st.caps_fit_in_box(bad) === false
+        end
+    end
+end

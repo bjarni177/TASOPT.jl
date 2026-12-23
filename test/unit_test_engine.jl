@@ -372,6 +372,21 @@ isGradient = false
         gamma = TASOPT.engine.gasfuel(ifuel, n)
         @test gamma[2] == -3.6283226981894474
 
+
+        # =========================
+        # non-convergence throws
+        # =========================
+        s, s_t, h, h_t, cp, r = TASOPT.engine.gassum(alpha, n - 1, 215.0)
+        @test_throws r"convergence failed" TASOPT.engine.gas_prat(alpha, n - 1, 0.22e5, 215.0, h, s, cp, r, 1e10, 0.9)
+        @test_throws r"convergence failed" TASOPT.engine.gas_delhd(alpha, n - 1, 0.22e5, 215.0, h, s, cp, r, -1e6, 0.99)
+
+    end
+
+    @testset "check_engine_convergence_failure" begin
+        pare = zeros(ietotal, 3)
+        @test (@test_logs TASOPT.engine.check_engine_convergence_failure(pare)) === true
+        pare[ieConvFail, 2] = 1.0
+        @test (@test_logs (:warn, r"failed to converge") TASOPT.engine.check_engine_convergence_failure(pare)) === false
     end
 
     @testset "tfmap.jl" begin

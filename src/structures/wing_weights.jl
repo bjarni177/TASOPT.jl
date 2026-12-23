@@ -380,6 +380,19 @@ function calc_cap_thickness(σmax, moment, h̄, w̄, h_rms, c, cosΛ)
 end  # function calc_cap_thickness
 
 """
+    caps_fit_in_box(surface) -> Bool
+
+`false` if the upper and lower spar caps of the inboard or outboard section overlap
+(`caps.thickness > h_rms/2`) or a cap thickness is NaN.
+"""
+function caps_fit_in_box(surface)::Bool
+    return all((surface.inboard, surface.outboard)) do section
+        _, h_rms = get_average_sparbox_heights(section.cross_section)
+        section.caps.thickness <= h_rms / 2
+    end
+end  # function caps_fit_in_box
+
+"""
     calc_sparbox_internal_area(width, height, t_cap, t_web)
 
 Calculates the internal aera of the sparbox, accounting for the thickness of

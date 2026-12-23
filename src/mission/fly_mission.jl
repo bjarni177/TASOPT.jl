@@ -12,7 +12,7 @@ Runs the aircraft through the specified mission, computing and converging the fu
 - `opt_prescribed_cruise_parameter::String`: option for whether cruise altitude or lift coefficient is specified. Options are "altitude" or "lift_coefficient"
 - `printTO::Bool`: print takeoff convergence table if true
 **Outputs:**
-- No explicit outputs. Computed quantities are saved to `par` arrays of `aircraft` model for the mission selected
+- Returns `true` if the weight loop and all engine points converged, `false` otherwise. Computed quantities are saved to `par` arrays of `aircraft` model for the mission selected
 
 """
 function fly_mission!(ac, imission = 1; itermax = 35, initializes_engine = true, 
@@ -287,14 +287,14 @@ function fly_mission!(ac, imission = 1; itermax = 35, initializes_engine = true,
     end
 
     #Check if all engine points have converged, warns if not
-    check_engine_convergence_failure(pare)
+    engines_converged = check_engine_convergence_failure(pare)
 
     #run takeoff calculation if converged (checks feasibility; populates iprotate entries)
     if Lconv
         takeoff!(ac; imission=imission, printTO=printTO)
     end
 
-return 
+return Lconv && engines_converged
 end
 
 """
