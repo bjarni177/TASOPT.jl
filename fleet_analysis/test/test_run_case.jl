@@ -26,8 +26,10 @@ function case_toml(edit! = identity; limits = span_limit_toml(40.0), range_nmi =
         "overrides" => Dict{String, Any}("Mission" =>
             Dict{String, Any}("range" => ["$range_nmi.0 nmi"])),
         "optimizer" => Dict{String, Any}("algorithm" => "LN_NELDERMEAD", "maxeval" => 6,
-            "ftol_rel" => 1e-6, "design_iter" => 50, "checkpoint_every" => 250),
-        "offdesign" => Dict{String, Any}("step_nmi" => 3000, "ceiling" => 12500.0))
+            "ftol_rel" => 1e-6, "design_iter" => 50, "checkpoint_every" => 250,
+            "restart_gain" => 1e-3),
+        "offdesign" => Dict{String, Any}("step_nmi" => 3000, "ceiling" => 12496.8,
+            "load_factor" => 0.8))
     edit!(case)
     path = joinpath(mktempdir(), "case.toml")
     open(io -> TOML.print(io, case), path, "w")
@@ -88,13 +90,13 @@ complete_dir = Ref("")
 
 @testset "complete run" begin
     outputs_dir = new_outputs_dir()  # does not exist yet
-    case_dir = run_case(complete_case; outputs_dir)
+    case_dir = run_case(complete_case; outputs_dir, figures = false)
     complete_dir[] = case_dir
 
     @test dirname(case_dir) == outputs_dir
     @test folders(outputs_dir) == [basename(case_dir)]
     parsed = parse_case_name(basename(case_dir))
-    @test (parsed.fuel, parsed.pax, parsed.range_nmi) == ("JetA", 180, 2000)
+    @test (parsed.fuel, parsed.pax, parsed.range_nmi) == ("JetA", 190, 2000)
     @test sort(readdir(case_dir)) == sort([case_files; input_files; "checkpoint"])
     @test isfile(joinpath(case_dir, "checkpoint", "best.jld2"))
 
@@ -118,7 +120,12 @@ complete_dir = Ref("")
     @test propertynames(row) == index_columns
     @test row.status == "feasible"
     @test text(row.reason) == ""
+    sweep = CSV.File(joinpath(case_dir, "offdesign.csv"))
+    @test all(r.payload_N ≈ 0.8 * meta["payload_N"] for r in sweep)  # 152 of 190 pax
     @test row.above_ceiling == false
+    @test all(r.max_altitude_m <= 12496.8 + 0.1 for r in sweep if r.converged)
+    @test meta["result"]["restarts"] ==
+          maximum(r.restart for r in read_history(joinpath(case_dir, "history.csv")))
     expect_index_row(row, case_dir)
 end
 
@@ -134,7 +141,7 @@ end
     input = joinpath(mktempdir(), "input.toml")
     open(io -> TOML.print(io, merged), input, "w")
     ac = read_aircraft_model(input; templatefile = baseline_toml)
-    @test ac.fuselage.seat.W ≈ baseline.fuselage.seat.W * 200 / 180
+    @test ac.fuselage.seat.W ≈ baseline.fuselage.seat.W * 200 / 190
 end
 
 @testset "invalid case files leave no folder" begin
@@ -149,7 +156,7 @@ end
     ]
     for (edit!, name) in invalid
         outputs_dir = new_outputs_dir()
-        err = thrown(() -> run_case(case_toml(edit!); outputs_dir))
+        err = thrown(() -> run_case(case_toml(edit!); outputs_dir, figures = false))
         @test err isa ErrorException && occursin(name, err.msg)
         @test isempty(folders(outputs_dir))
         @test !isfile(joinpath(outputs_dir, "index.csv"))
@@ -157,9 +164,10 @@ end
 
     # no defaults: every key except start is required
     for edit! in (c -> delete!(c, "constraints"), c -> delete!(c["optimizer"], "maxeval"),
+            c -> delete!(c["optimizer"], "restart_gain"),
             c -> delete!(c["offdesign"], "ceiling"))
         outputs_dir = new_outputs_dir()
-        err = thrown(() -> run_case(case_toml(edit!); outputs_dir))
+        err = thrown(() -> run_case(case_toml(edit!); outputs_dir, figures = false))
         @test err isa Union{ErrorException, KeyError}
         @test isempty(folders(outputs_dir))
     end
@@ -175,10 +183,10 @@ end
     case = case_toml(limits = span_limit_toml(5.0)) do c
         c["start"] = start_file
         c["optimizer"]["maxeval"] = 3
-        c["offdesign"]["ceiling"] = 1000.0
+        c["offdesign"]["ceiling"] = 9000.0  # below the design cruise altitude
     end
     outputs_dir = new_outputs_dir()
-    case_dir = run_case(case; outputs_dir)
+    case_dir = run_case(case; outputs_dir, figures = false)
 
     problem = build_problem(
         read_aircraft_model(joinpath(case_dir, "input.toml"); templatefile = baseline_toml),
@@ -194,8 +202,22 @@ end
     @test row.status == "infeasible"
     @test occursin("max_span", row.reason)
     @test row.above_ceiling == true
+    sweep = CSV.File(joinpath(case_dir, "offdesign.csv"))
+    @test any(r.altitude_limited for r in sweep)
+    @test all(r.max_altitude_m <= 9000.0 + 0.1 for r in sweep if r.converged)
     @test abspath(row.start_file) == abspath(start_file)
     expect_index_row(row, case_dir)
+end
+
+@testset "restart setting of the case" begin
+    # a loose tolerance stops early; no gain can reach 10, so exactly one restart
+    case = case_toml() do c
+        merge!(c["optimizer"], Dict("ftol_rel" => 0.1, "maxeval" => 60, "restart_gain" => 10.0))
+    end
+    case_dir = run_case(case; outputs_dir = new_outputs_dir(), figures = false)
+    meta = TOML.parsefile(joinpath(case_dir, "metadata.toml"))
+    @test meta["result"]["restarts"] == 1
+    @test meta["optimizer"]["restart_gain"] == 10.0
 end
 
 @testset "no converged design" begin
@@ -205,11 +227,11 @@ end
         c["optimizer"]["maxeval"] = 3
     end
     outputs_dir = new_outputs_dir()
-    case_dir = run_case(case; outputs_dir)
+    case_dir = run_case(case; outputs_dir, figures = false)
 
     @test folders(outputs_dir) == [basename(case_dir)]
     @test issubset([input_files; "history.csv"], readdir(case_dir))
-    @test isempty(intersect(readdir(case_dir), setdiff(case_files, ["history.csv", "history.png"])))
+    @test isempty(intersect(readdir(case_dir), setdiff(case_files, ["history.csv"])))
     row = only(read_index(outputs_dir))
     @test row.case_name == basename(case_dir)
     @test row.status == "failed"
@@ -221,7 +243,7 @@ end
     # a zero step makes the off-design sweep throw after the optimization
     case = case_toml(c -> c["offdesign"]["step_nmi"] = 0)
     outputs_dir = new_outputs_dir()
-    @test_throws ArgumentError run_case(case; outputs_dir)
+    @test_throws ArgumentError run_case(case; outputs_dir, figures = false)
 
     name = only(folders(outputs_dir))
     @test !isfile(joinpath(outputs_dir, name, "metadata.toml"))
@@ -240,7 +262,7 @@ end
     previous = countlines(history_file) - 2  # header and partial line
     checkpoint = read_checkpoint(joinpath(case_dir, "checkpoint", "best.jld2"))
 
-    @test run_case(complete_case; resume = case_dir) == case_dir
+    @test run_case(complete_case; resume = case_dir, figures = false) == case_dir
 
     rows = read_history(history_file)
     @test length(rows) > previous
@@ -258,7 +280,7 @@ end
     @test length(index) == 2  # the row of the copied run and the resumed one
     expect_index_row(index[end], case_dir)
 
-    @test_throws ErrorException run_case(complete_case; resume = case_dir)
+    @test_throws ErrorException run_case(complete_case; resume = case_dir, figures = false)
     @test length(read_index(dirname(case_dir))) == 2
 end
 
@@ -273,7 +295,7 @@ end
     for (case, file) in changed
         case_dir = interrupted_case(complete_dir[], name)
         history = read(joinpath(case_dir, "history.csv"))
-        err = thrown(() -> run_case(case; resume = case_dir))
+        err = thrown(() -> run_case(case; resume = case_dir, figures = false))
         @test err isa ErrorException && occursin(file, err.msg)
         @test read(joinpath(case_dir, "history.csv")) == history
         @test length(read_index(dirname(case_dir))) == 1
@@ -281,18 +303,20 @@ end
 
     case_dir = interrupted_case(complete_dir[], name)
     rm(joinpath(case_dir, "checkpoint"); recursive = true)
-    @test_throws ErrorException run_case(complete_case; resume = case_dir)
+    @test_throws ErrorException run_case(complete_case; resume = case_dir, figures = false)
     @test !isfile(joinpath(case_dir, "metadata.toml"))
 end
 
-@testset "shipped Jet-A 3000 nmi case" begin
-    case = TOML.parsefile(joinpath(fleet_dir, "cases", "jetA_3000nmi.toml"))
+@testset "shipped Jet-A $range_nmi nmi case" for range_nmi in (2700, 3000)
+    case = TOML.parsefile(joinpath(fleet_dir, "cases", "jetA_$(range_nmi)nmi.toml"))
     @test sort(collect(keys(case))) == ["baseline", "constraints", "design_variables",
         "offdesign", "optimizer", "overrides"]
-    @test case["optimizer"] == Dict("algorithm" => "LN_NELDERMEAD", "maxeval" => 5000,
-        "ftol_rel" => 1e-6, "design_iter" => 50, "checkpoint_every" => 250)
-    @test case["offdesign"] == Dict("step_nmi" => 250, "ceiling" => 12500.0)
-    @test case["overrides"] == Dict("Mission" => Dict("range" => ["3000.0 nmi"]))
+    @test case["optimizer"] == Dict("algorithm" => "LN_COBYLA", "maxeval" => 50000,
+        "ftol_rel" => 1e-6, "design_iter" => 50, "checkpoint_every" => 250,
+        "restart_gain" => 1e-4)
+    @test case["offdesign"] == Dict("step_nmi" => 250, "ceiling" => 12496.8,
+        "load_factor" => 0.8)
+    @test case["overrides"] == Dict("Mission" => Dict("range" => ["$range_nmi.0 nmi"]))
 
     path(key) = joinpath(fleet_dir, case[key])
     input = joinpath(mktempdir(), "input.toml")

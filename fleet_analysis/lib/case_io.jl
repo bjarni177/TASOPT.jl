@@ -153,8 +153,8 @@ function sizing_rows(ac)
             (W_MTO - ac.parg[igWfuel] - ac.parg[igWpay]) / TASOPT.gee, "kg"),
         ("max structural payload", ac.parg[igWpaymax] / TASOPT.gee, "kg"),
         ("max fuel capacity (volume)",
-            ac.parg[igWfmax] / (ac.parg[igrhofuel] * TASOPT.gee), "m3"),
-        ("max fuel capacity (mass)", ac.parg[igWfmax] / TASOPT.gee, "kg"),
+            usable_fuel_capacity(ac) / (ac.parg[igrhofuel] * TASOPT.gee), "m3"),
+        ("max fuel capacity (mass)", usable_fuel_capacity(ac) / TASOPT.gee, "kg"),
         ("overall length", fuselage_length, "m"),
         ("fuselage length", fuselage_length, "m"),
         ("fuselage max width", 2 * radius, "m"),
@@ -182,21 +182,28 @@ function sizing_rows(ac)
         ("LPC pressure ratio", static_engine(iepilc), "-"),
         ("engine dry weight", ac.parg[igWebare] / ac.parg[igneng] / TASOPT.gee, "kg"),
         ("nacelle length", ac.parg[iglnace], "m"),
+        ("fuel, design mission", ac.parm[imWfuel, 1] / TASOPT.gee, "kg"),
+        ("L/D, start of cruise", ac.para[iaCL, ipcruise1, 1] / ac.para[iaCD, ipcruise1, 1], "-"),
+        # TSFC is per unit weight of fuel [1/s]
+        ("TSFC, start of cruise", ac.pare[ieTSFC, ipcruise1, 1] / TASOPT.gee * 1e6, "g/(kN s)"),
     ]
 end
 
-# PFEI and fuel burned against range; flagged points get their own marker
-function plot_offdesign(rows, figure_file)
+# PFEI, or with `efficiency` its inverse PFEE, and fuel burned against range; flagged points
+# get their own marker
+function plot_offdesign(rows, figure_file; efficiency = false)
     range_nmi = [r.range_nmi for r in rows]
     flags = [
         ("Over MTOW or fuel capacity", [r.converged && !r.feasible for r in rows], :xcross, 9),
         ("Negative cruise distance", [r.negative_cruise for r in rows], :utriangle, 7),
-        ("Above ceiling", [r.above_ceiling for r in rows], :diamond, 5),
+        ("Altitude limited", [r.altitude_limited for r in rows], :diamond, 5),
     ]
-    panels = map((("PFEI", [r.pfei for r in rows]),
-            ("Fuel burned [kg]", [r.fuel_burned_N / TASOPT.gee for r in rows]))) do (label, y)
+    energy = efficiency ? ("PFEE = 1/PFEI", [1 / r.pfei for r in rows], :bottomright) :
+        ("PFEI", [r.pfei for r in rows], :topright)
+    panels = map((energy,
+            ("Fuel burned [kg]", [r.fuel_burned_N / TASOPT.gee for r in rows], :topleft))) do (label, y, legend)
         panel = plot(range_nmi, y; xlabel = "Range [nmi]", ylabel = label, label = "Mission",
-            marker = :circle, markersize = 3, legend = :best)
+            marker = :circle, markersize = 3, legend, yformatter = :plain)
         for (flag_label, flagged, shape, size) in flags
             any(flagged) && scatter!(panel, range_nmi[flagged], y[flagged];
                 label = flag_label, markershape = shape, markersize = size)
@@ -225,28 +232,36 @@ constraint_is_active(violation) = violation >= -0.01
 
 """
     save_case(case_dir, problem, result, offdesign_rows; baseline_toml, constraints_toml,
-        start_time, wall_time_s, settings, start_file = nothing)
+        start_time, wall_time_s, settings, start_file = nothing, figures = true,
+        ceiling = 12496.8)
 
 Write the finished optimization `result` to the existing folder `case_dir`: the aircraft,
 figures, tables and, last, `metadata.toml`, whose presence marks a complete case.
 `offdesign_rows` is the output of `offdesign_sweep`, `settings` the optimizer settings.
+`figures = false` writes no figures. `ceiling` [m] is the highest cruise altitude of the
+payload-range missions.
 """
 function save_case(case_dir, problem, result, offdesign_rows; baseline_toml,
-        constraints_toml, start_time, wall_time_s, settings, start_file = nothing)
+        constraints_toml, start_time, wall_time_s, settings, start_file = nothing,
+        figures = true, ceiling = 12496.8)
     result.model === nothing && error("No converged design to save")
-    # PayloadRange shares data with the model it is given
     ac = deepcopy(result.model)
     file(name) = joinpath(case_dir, name)
     name = case_name(ac, start_time)
 
     quicksave_aircraft(ac, file("aircraft.jld2"))
-    plot_history(file("history.csv"), file("history.png"))
     CSV.write(file("offdesign.csv"), offdesign_rows)
-    plot_offdesign(offdesign_rows, file("offdesign.png"))
-    PayloadRange(deepcopy(ac); filename = file("payload_range.png"), printTO = false)
-    savefig(stickfig(ac), file("stickfig_top.png"))
-    savefig(TASOPT.side_view(ac), file("stickfig_side.png"))
-    savefig(TASOPT.front_view(ac), file("stickfig_front.png"))
+    if figures
+        plot_history(file("history.csv"), file("history.png"))
+        plot_offdesign(offdesign_rows, file("offdesign.png"))
+        plot_offdesign(offdesign_rows, file("offdesign_pfee.png"); efficiency = true)
+        # PayloadRange shares data with the model it is given
+        PayloadRange(deepcopy(ac); filename = file("payload_range.png"), printTO = false,
+            max_cruise_altitude = ceiling)
+        savefig(stickfig(ac), file("stickfig_top.png"))
+        savefig(TASOPT.side_view(ac), file("stickfig_side.png"))
+        savefig(TASOPT.front_view(ac), file("stickfig_front.png"))
+    end
     open(file("sizing.txt"), "w") do io
         TASOPT.weight_buildup(ac; io)
         TASOPT.geometry(ac; io)
@@ -276,11 +291,14 @@ function save_case(case_dir, problem, result, offdesign_rows; baseline_toml,
         "payload_N" => ac.parm[imWpay, 1],
         "exit_limit" => ac.fuselage.cabin.exit_limit,
         "load_factor" => payload_pax / ac.fuselage.cabin.exit_limit,
+        # of the burned fuel of the design mission
+        "reserve_fraction" => ac.parm[imWfres, 1] / (ac.parm[imWfuel, 1] - ac.parm[imWfres, 1]),
         "result" => Dict(
             "feasible" => best.feasible,
             "pfei" => best.pfei,
             "return_code" => String(result.return_code),
             "evaluations" => result.evaluations,
+            "restarts" => result.restarts,
             "failed_evaluations" => count(e -> e.status != :ok, result.history)),
         "optimizer" => merge(settings, Dict("design_iter" => problem.design_iter)),
         "design_variable" => [Dict("name" => v.name, "value" => value, "lower" => v.lower,

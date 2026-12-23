@@ -1,6 +1,6 @@
-using CSV
+using CSV, NLopt
 
-history_columns(problem) = [:eval, :pfei, :best_feasible_pfei, :feasible, :status, :message,
+history_columns(problem) = [:eval, :restart, :pfei, :best_feasible_pfei, :feasible, :status, :message,
     [Symbol("g_", c.name) for c in problem.constraints]...,
     [Symbol(v.name) for v in problem.design_variables]..., :eval_time_s]
 read_history(path) = collect(CSV.File(path))
@@ -30,8 +30,8 @@ function observed_problem(problem, observe)
 end
 
 # Run with its history file and checkpoints in `dir`
-function run_in(dir, problem; kwargs...)
-    return optimize_design(problem; history_file = joinpath(dir, "history.csv"),
+function run_in(dir, problem; algorithm = :LN_NELDERMEAD, kwargs...)
+    return optimize_design(problem; algorithm, history_file = joinpath(dir, "history.csv"),
         checkpoint_dir = dir, kwargs...)
 end
 
@@ -97,8 +97,8 @@ feasible_dir = mktempdir()
     @test checkpoint.constraint_names == ["max_span"]
     @test checkpoint.constraint_values == result.best.constraint_values
     @test first_feasible <= checkpoint.evaluations <= length(rows)
-    @test issubset(["algorithm", "maxeval", "ftol_rel", "checkpoint_every", "design_iter"],
-        keys(checkpoint.settings))
+    @test issubset(["algorithm", "maxeval", "ftol_rel", "checkpoint_every", "design_iter",
+        "restart_gain"], keys(checkpoint.settings))
     @test !isfile(joinpath(feasible_dir, "best_marginal.jld2"))
 
     stopped_dir = mktempdir()
@@ -142,6 +142,7 @@ end
     @test length(result.history) == length(new_rows)
     @test count(startswith("eval,"), eachline(history_file)) == 1
     @test row_x(wing_problem, new_rows[1]) ≈ checkpoint.x
+    @test new_rows[1].restart == 0  # numbered per session
     @test [r.best_feasible_pfei for r in new_rows] ≈ running_best(new_rows, checkpoint.pfei)
     @test result.best.pfei <= checkpoint.pfei
 
@@ -202,8 +203,193 @@ end
     @test_throws ErrorException run_in(mktempdir(), wing_problem; algorithm = :LD_SLSQP, maxeval = 2)
 end
 
-@testset "history plot" begin
-    figure = joinpath(mktempdir(), "history.png")
-    plot_history(joinpath(feasible_dir, "history.csv"), figure)
-    @test filesize(figure) > 0
+# Objective ranked by Nelder-Mead, from a history row
+function penalized(problem, row)
+    row.status == "ok" || return 1e10
+    payload = problem.base_model.parm[imWpay, 1]
+    return row.pfei + sum(c.penalty_weight * payload * max(0, row[Symbol("g_", c.name)])^2
+        for c in problem.constraints)
+end
+
+# Restarts are numbered in order, start at the best point of the run before, and follow the
+# gain rule: the first run is always restarted, later ones only after a large enough gain
+function expect_restarts(result, problem, rows; restart_gain)
+    numbers = [r.restart for r in rows]
+    @test issorted(numbers)
+    @test unique(numbers) == 0:result.restarts
+    best_value, best_x = penalized(problem, rows[1]), row_x(problem, rows[1])
+    steps = [v.initial_step for v in problem.design_variables]
+    for k in 0:result.restarts
+        run_rows = filter(r -> r.restart == k, rows)
+        if k > 0
+            # the new simplex: the start point, then one variable moved by its initial step
+            moved = abs.(row_x(problem, run_rows[1]) .- best_x)
+            @test count(>(1e-8), moved) <= 1
+            @test all(moved .<= steps .+ 1e-8)
+        end
+        start_value = k == 0 ? penalized(problem, rows[1]) : best_value
+        for r in run_rows
+            value = penalized(problem, r)
+            value < best_value && ((best_value, best_x) = (value, row_x(problem, r)))
+        end
+        gained = (start_value - best_value) / start_value >= restart_gain
+        if k < result.restarts
+            k > 0 && @test gained
+        elseif result.return_code != :MAXEVAL_REACHED && k > 0
+            @test !gained
+        end
+    end
+end
+
+# Run of `problem` in a new folder, with its history rows
+function restart_run(problem; kwargs...)
+    dir = mktempdir()
+    result = run_in(dir, problem; kwargs...)
+    return result, read_history(joinpath(dir, "history.csv"))
+end
+
+# a loose tolerance stops Nelder-Mead early
+early_stop = (ftol_rel = 0.1, maxeval = 60)
+single_result, single_rows = restart_run(wing_problem; early_stop..., restart_gain = Inf)
+
+@testset "no restarts equals a single NLopt run" begin
+    @test single_result.restarts == 0
+    @test all(r -> r.restart == 0, single_rows)
+    @test single_result.return_code == :FTOL_REACHED
+
+    visited = Vector{Float64}[]
+    function objective(x_scaled, gradient)
+        x = decode_design_vector(wing_problem, x_scaled)
+        isempty(visited) || visited[end] != x || return last_value[]
+        push!(visited, x)
+        evaluation = evaluate(wing_problem, x)[1]
+        payload = wing_problem.base_model.parm[imWpay, 1]
+        last_value[] = evaluation.status != :ok ? 1e10 : evaluation.pfei +
+            sum(c.penalty_weight * payload * max(0, g)^2
+                for (c, g) in zip(wing_problem.constraints, evaluation.constraint_values))
+    end
+    last_value = Ref(NaN)
+    variables = wing_problem.design_variables
+    opt = NLopt.Opt(:LN_NELDERMEAD, length(variables))
+    opt.lower_bounds = zeros(length(variables))
+    opt.upper_bounds = ones(length(variables))
+    opt.initial_step = [v.initial_step / (v.upper - v.lower) for v in variables]
+    opt.ftol_rel = early_stop.ftol_rel
+    opt.maxeval = early_stop.maxeval
+    opt.min_objective = objective
+    NLopt.optimize(opt, encode_design_vector(wing_problem, [v.initial for v in variables]))
+
+    @test length(visited) == length(single_rows)
+    @test all(row_x(wing_problem, row) ≈ x for (row, x) in zip(single_rows, visited))
+end
+
+@testset "restarts after an early stop" begin
+    result, rows = restart_run(wing_problem; early_stop...)  # default restart_gain
+    @test result.restarts >= 1
+    n = length(single_rows)
+    @test [row_x(wing_problem, r) for r in rows[1:n]] == [row_x(wing_problem, r) for r in single_rows]
+    @test rows[n+1].restart == 1
+    @test length(rows) == result.evaluations == length(result.history) <= early_stop.maxeval
+    @test [r.eval for r in rows] == 1:length(rows)
+    expect_restarts(result, wing_problem, rows; restart_gain = 1e-3)
+    # best never gets worse
+    @test isequal([r.best_feasible_pfei for r in rows], running_best(rows))
+    expect_best_of(result, wing_problem, rows)
+
+    # no gain can reach 10: only the restart that the first run always gets
+    once, once_rows = restart_run(wing_problem; early_stop..., restart_gain = 10.0)
+    @test once.restarts == 1
+    expect_restarts(once, wing_problem, once_rows; restart_gain = 10.0)
+end
+
+@testset "evaluation budget is the total over restarts" begin
+    n = length(single_rows)
+    result, rows = restart_run(wing_problem; early_stop..., maxeval = n + 3)
+    @test result.restarts == 1
+    @test n + 2 <= length(rows) <= n + 3
+    @test result.return_code == :MAXEVAL_REACHED
+
+    result, rows = restart_run(wing_problem; early_stop..., maxeval = n)
+    @test result.restarts == 0
+    @test length(rows) == n
+    @test result.return_code == :MAXEVAL_REACHED
+
+    for maxeval in (7, 12)
+        @test length(restart_run(wing_problem; ftol_rel = 0.5, maxeval)[2]) <= maxeval
+    end
+end
+
+@testset "COBYLA restarts at the best feasible design" begin
+    settings = (algorithm = :LN_COBYLA, ftol_rel = 0.1, maxeval = 60)
+    plain, plain_rows = restart_run(wing_problem; settings..., restart_gain = Inf)
+    @test plain.restarts == 0
+    @test all(r -> r.restart == 0, plain_rows)
+
+    result, rows = restart_run(wing_problem; settings...)  # default restart_gain
+    n = length(plain_rows)
+    @test [row_x(wing_problem, r) for r in rows[1:n]] == [row_x(wing_problem, r) for r in plain_rows]
+    @test result.restarts >= 1
+    @test unique([r.restart for r in rows]) == 0:result.restarts
+    @test length(rows) == result.evaluations <= settings.maxeval
+    expect_best_of(result, wing_problem, rows)
+    ends = [findlast(r -> r.restart == k, rows) for k in 0:result.restarts]
+    best = [running_best(rows)[e] for e in ends]
+    for k in 1:result.restarts
+        # a start point that was the last one evaluated is not evaluated again
+        first_x = row_x(wing_problem, rows[ends[k]+1])
+        start = best_row(rows[1:ends[k]])
+        moved = abs.(first_x .- row_x(wing_problem, start))
+        @test start.feasible == true
+        @test count(>(1e-8), moved) <= 1
+        # all but the last restart gained enough
+        k < result.restarts && @test isnan(best[k]) || best[k+1] <= best[k] * (1 - 1e-3)
+    end
+    result.return_code == :MAXEVAL_REACHED || @test best[end] > best[end-1] * (1 - 1e-3)
+
+    result, rows = restart_run(wing_problem; settings..., maxeval = n + 3)
+    @test length(rows) <= n + 3
+    @test result.return_code == :MAXEVAL_REACHED
+
+    # no feasible design: no gain, so one restart only
+    limits = edited_toml(limits_toml) do s
+        filter!(d -> d["name"] == "max_span", s)
+        s[1]["limit"] = 5.0
+    end
+    hopeless = build_problem(baseline, wing_problem.design_variables, constraints(limits))
+    result, rows = restart_run(hopeless; settings..., maxeval = 200)
+    @test !result.best.feasible
+    @test result.restarts == 1
+    @test length(rows) < 200
+end
+
+@testset "COBYLA is the default algorithm" begin
+    dir = mktempdir()
+    files = (history_file = joinpath(dir, "history.csv"), checkpoint_dir = dir)
+    default = optimize_design(wing_problem; files..., maxeval = 8)
+    cobyla = restart_run(wing_problem; algorithm = :LN_COBYLA, maxeval = 8)[1]
+    @test [e.x for e in default.history] == [e.x for e in cobyla.history]
+end
+
+@testset "restarts with failed evaluations" begin
+    start = deepcopy(baseline)
+    start.pare[ieBPR, ipcruise1, 1] = 10.0  # fails to size
+    # a first step this large goes to the lower bound, which sizes
+    wide_toml = edited_toml(bpr_toml) do s
+        s[1]["initial_step"] = 12.0
+    end
+    wide_problem = build_problem(baseline, design_variables(wide_toml, baseline),
+        wing_problem.constraints)
+    result, rows = restart_run(wide_problem; start, ftol_rel = 0.1, maxeval = 40)
+    @test rows[1].status == "failed"
+    @test result.best !== nothing
+    @test result.restarts >= 1
+    expect_restarts(result, wide_problem, rows; restart_gain = 1e-3)
+
+    # nothing converges: no gain, so one restart only
+    never = build_problem(baseline, wing_problem.design_variables, wing_problem.constraints;
+        design_iter = 1)
+    result, rows = restart_run(never; maxeval = 100)
+    @test result.best === nothing
+    @test result.restarts == 1
+    @test length(rows) < 100
 end

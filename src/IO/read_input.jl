@@ -187,7 +187,24 @@ exitlimit = readmis("exit_limit") #Maximum number of pax that could fit in cabin
 parm[imWperpax, :] .= Wpax
 parm[imWpay, :] .= payload
 parg[igWpaymax] = maxpay 
-parg[igfreserve] = readmis("fuel_reserves")
+reserve_mode = get(mis, "fuel_reserve_mode", "fraction")
+if reserve_mode == "fraction"
+    parg[igfreserve] = readmis("fuel_reserves")
+elseif reserve_mode == "contingency_diversion_hold"
+    parg[igfreserve] = -1.0 # reserves are computed in the mission iteration
+    parm[imfcont, :] .= readmis("reserve_contingency")
+    parm[imtlongflight, :] .= Times(readmis("reserve_long_flight_time"))
+    R_diversion = Distance.(readmis("reserve_diversion_range"))
+    parm[imRdiv1, :] .= R_diversion[1]
+    parm[imRdiv2, :] .= R_diversion[2]
+    t_hold = Times.(readmis("reserve_hold_time"))
+    parm[imThold1, :] .= t_hold[1]
+    parm[imThold2, :] .= t_hold[2]
+    parm[imVhold, :] .= Speed(readmis("reserve_hold_KIAS"))
+    parm[imhhold, :] .= Distance(readmis("reserve_hold_alt"))
+else
+    error("Unknown fuel_reserve_mode \"$reserve_mode\". Use \"fraction\" or \"contingency_diversion_hold\".")
+end
 parg[igVne] = Speed(readmis("Vne"))
 parg[igNlift] = readmis("Nlift")
 

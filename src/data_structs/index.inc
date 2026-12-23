@@ -35,7 +35,16 @@
       const imfexcdf = 33
       const imDeltaTatm = 34
       const imWfvent = 35
-      const imtotal = 35
+      const imfcont = 36        # contingency fuel, fraction of the trip fuel
+      const imtlongflight = 37  # longer flights use the second diversion range and hold time [s]
+      const imRdiv1 = 38        # diversion range [m]
+      const imRdiv2 = 39
+      const imThold1 = 40       # hold time [s]
+      const imThold2 = 41
+      const imVhold = 42        # holding speed, equivalent airspeed [m/s]
+      const imhhold = 43        # holding altitude [m]
+      const imWfres = 44        # reserve fuel weight [N]
+      const imtotal = 44
 
 #---- indices for geometry (airframe) variables and other sizing variables
       const igRange    =   1

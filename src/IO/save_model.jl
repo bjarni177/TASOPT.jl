@@ -76,7 +76,17 @@ function save_aircraft_model(ac::TASOPT.aircraft=TASOPT.read_aircraft_model(),
         d_miss["weight_per_pax"] = parm[imWperpax, :]
         d_miss["payload"] = parm[imWpay,:]
         d_miss["max_pax"] = parg[igWpaymax] ./ parm[imWperpax, :]
-        d_miss["fuel_reserves"] = parg[igfreserve]
+        if parg[igfreserve] == -1
+            d_miss["fuel_reserve_mode"] = "contingency_diversion_hold"
+            d_miss["reserve_contingency"] = parm[imfcont, 1]
+            d_miss["reserve_long_flight_time"] = parm[imtlongflight, 1]
+            d_miss["reserve_diversion_range"] = [parm[imRdiv1, 1], parm[imRdiv2, 1]]
+            d_miss["reserve_hold_time"] = [parm[imThold1, 1], parm[imThold2, 1]]
+            d_miss["reserve_hold_KIAS"] = parm[imVhold, 1]
+            d_miss["reserve_hold_alt"] = parm[imhhold, 1]
+        else
+            d_miss["fuel_reserves"] = parg[igfreserve]
+        end
         d_miss["Vne"] = parg[igVne]
         d_miss["Nlift"] = parg[igNlift]
 

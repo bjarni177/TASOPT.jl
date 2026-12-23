@@ -205,7 +205,8 @@ function analyze_TASOPT_tank(ac::aircraft, t_hold_orig::Float64 = 0.0, t_hold_de
     para_alt[iatime, Np] = para_alt[iatime, Np-1] + t_hold_dest
     
     pare_alt = zeros(size(pare_orig, 1), size(pare_orig, 2) + 3)
-    pare_alt[:, 3:(iptotal + 2)] .= pare_orig
+    # iptest is not part of the flight profile
+    pare_alt[:, 3:(iptotal + 1)] .= pare_orig[:, 1:(iptotal - 1)]
     
     TSL = ac.fuse_tank.TSLtank[im]  #sea-level temperature for tank analysis
     #Precompute heat transfer rate at each mission point for speed

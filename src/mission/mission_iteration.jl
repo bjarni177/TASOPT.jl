@@ -792,9 +792,15 @@ function _mission_iteration!(ac, imission, Ldebug; calculate_cruise = false)
       
       fracWa = para[iafracW, ipclimb1]
       fracWe = para[iafracW, ipdescentn]
-      freserve = parg[igfreserve]
       fburn = fracWa - fracWe + ffvent #include vented fuel, if any
-      ffuel = fburn * (1.0 + freserve)
+      if parg[igfreserve] == -1
+            Wreserve = _reserve_fuel_weight!(ac, imission, WMTO * fburn, WMTO * fracWe)
+            ffuel = fburn + Wreserve / WMTO
+      else
+            Wreserve = WMTO * fburn * parg[igfreserve]
+            ffuel = fburn * (1.0 + parg[igfreserve])
+      end
+      parm[imWfres] = Wreserve
       Wfuel = WMTO * ffuel
       WTO = Wzero + Wfuel
 
@@ -806,4 +812,73 @@ function _mission_iteration!(ac, imission, Ldebug; calculate_cruise = false)
       Wburn = WMTO * fburn
       parm[imPFEI] = Wburn/gee * parg[igLHVfuel] / (parm[imWpay] * parm[imRange])
 
+end
+
+"""
+    _reserve_fuel_weight!(ac, imission, Wburn, W_land) -> Wreserve
+
+Reserve fuel weight [N]: contingency fraction of the trip fuel `Wburn`, plus diversion at
+end-of-cruise conditions and hold, both ending at the landing weight `W_land` minus the
+reserves burned before. The engine is run at the holding condition at point `iptest`.
+Assumes 7 % of `Wburn` while the data of an early weight iteration is unusable.
+"""
+function _reserve_fuel_weight!(ac, imission, Wburn, W_land)
+      parg, parm, para, pare, _, _, _, wing, _, _, eng = unpack_ac(ac, imission)
+      Wfallback = 0.07 * Wburn
+
+      long_flight = parm[imRange] / pare[ieu0, ipcruise1] > parm[imtlongflight]
+      R_diversion = parm[long_flight ? imRdiv2 : imRdiv1]
+      t_hold = parm[long_flight ? imThold2 : imThold1]
+
+      # Breguet range exponent of the diversion; TSFC is weight-specific [1/s]
+      CL = para[iaCL, ipcruisen]
+      CD = para[iaCD, ipcruisen]
+      CDi = para[iaCDi, ipcruisen]
+      x_diversion = R_diversion * pare[ieTSFC, ipcruisen] / (pare[ieu0, ipcruisen] * CL / CD)
+
+      # hold: parabolic polar of the end of cruise at the holding CL
+      atmos_state = atmos(parm[imhhold], parm[imDeltaTatm])
+      V = parm[imVhold] * sqrt(atmos(0.0).ρ / atmos_state.ρ) # true airspeed
+      CL_hold = 2.0 * W_land / (atmos_state.ρ * V^2 * wing.layout.S)
+      LoD_hold = CL_hold / (CD - CDi + CDi / CL^2 * CL_hold^2)
+      Fe = W_land * exp(-x_diversion) / LoD_hold / parg[igneng]
+      isfinite(Fe) && Fe > 0 && x_diversion >= 0 || return Wfallback
+
+      ip = iptest
+      # first calculation, or the last one failed: start from the end-of-cruise state
+      if pare[ieu0, ip] == 0 || pare[ieConvFail, ip] != 0
+            for i in (iembf, iemblc, iembhc, iepif, iepilc, iepihc, ieM2, ieM25, ieTSFC)
+                  pare[i, ip] = pare[i, ipcruisen]
+            end
+            # adjust Tt4 and pt5 for the new ambient conditions
+            dTburn = pare[ieTt4, ipcruisen] - pare[ieTt3, ipcruisen]
+            OTR = pare[ieTt3, ipcruisen] / pare[ieTt2, ipcruisen]
+            pare[ieTt4, ip] = atmos_state.T * OTR + dTburn + 50.0
+            pare[iept5, ip] = pare[iept5, ipcruisen] * atmos_state.p / pare[iep0, ipcruisen]
+      end
+
+      Mach = V / atmos_state.a
+      pare[iep0, ip] = atmos_state.p
+      pare[ieT0, ip] = atmos_state.T
+      pare[iea0, ip] = atmos_state.a
+      pare[ierho0, ip] = atmos_state.ρ
+      pare[iemu0, ip] = atmos_state.μ
+      pare[ieM0, ip] = Mach
+      pare[ieu0, ip] = V
+      pare[ieFe, ip] = Fe
+      para[iaalt, ip] = parm[imhhold]
+      para[iaMach, ip] = Mach
+      para[iaReunit, ip] = V * atmos_state.ρ / atmos_state.μ
+      para[iaCL, ip] = CL_hold
+      # used by the engine for boundary layer ingestion
+      for i in (iaDAfsurf, iaKAfTE, iaCDwing)
+            para[i, ip] = para[i, ipcruisen]
+      end
+
+      eng.enginecalc!(ac, "off_design", imission, ip, false)
+
+      x_hold = t_hold * pare[ieTSFC, ip] / LoD_hold
+      isfinite(x_hold) && x_hold >= 0 || return Wfallback
+
+      return parm[imfcont] * Wburn + W_land * (1.0 - exp(-(x_diversion + x_hold)))
 end

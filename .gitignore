@@ -22,3 +22,5 @@ docs/build/*
 .CondaPkg/*
 __pycache__/*
 example/fleet/outputs/
+fleet_analysis/outputs/
+fleet_analysis/reference_code/

@@ -13,7 +13,7 @@ function cruisechar(io, name, fracW0, M0, FL, TAS, FFmax, FFcrz, ROC, EGT, Tt4cr
     println(io, "Aircraft cruise characteristics              "*Dates.format(now(), DateFormat("u dd yyyy")))
     println(io, name)
     println(io, @sprintf("Cruise Mach = %3.2f\n%-22s = %10.2f kg\n%-22s = %10.2f kg\n%-22s = %10.2f kg\n%-22s = %10.2f kg\n(Fuel reserves = %.1f%%)\n%-22s = %10.2f kg\n%-22s = %10.2f kg",
-     M0,"W @TOC", para[iafracW, ipcruise1].*parg[igWMTO]/9.81, "WMTO", parg[igWMTO]/9.81,"Wpay", parg[igWpay]/9.81, "Wfuel (incl. reserves)", parg[igWfuel]/9.81, parg[igfreserve]*100, 
+     M0,"W @TOC", para[iafracW, ipcruise1].*parg[igWMTO]/9.81, "WMTO", parg[igWMTO]/9.81,"Wpay", parg[igWpay]/9.81, "Wfuel (incl. reserves)", parg[igWfuel]/9.81, parm[imWfres]/(parm[imWfuel] - parm[imWfres])*100, 
      "Wfmax", parg[igWfmax]/9.81,
      "ZFW = WMTO - Wfuel", (parg[igWMTO] - parg[igWfuel])/9.81 ))
      println(io, "Note: Following values assume fixed 100% payload")

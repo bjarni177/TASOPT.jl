@@ -47,6 +47,71 @@ end
     @test TASOPT.structures.caps_fit_in_box(ac.wing)
 end
 
+@testset "maximum cruise altitude" begin
+    ac = load_default_model()
+    size_aircraft!(ac; printiter=false)
+    limit = 41000 * 0.3048
+    cl_points = ipclimb1+1:ipdescentn-1
+
+    #mission 2: the design mission with another range and payload
+    function off_design(range_nmi, payload_fraction)
+        model = deepcopy(ac)
+        model.parm[:, 2] .= model.parm[:, 1]
+        model.para[:, :, 2] .= model.para[:, :, 1]
+        model.pare[:, :, 2] .= model.pare[:, :, 1]
+        model.parm[imRange, 2] = range_nmi * 1852
+        model.parm[imWpay, 2] *= payload_fraction
+        return model
+    end
+    fly!(model; kwargs...) = fly_mission!(model, 2;
+        opt_prescribed_cruise_parameter="CL", printTO=false, kwargs...)
+    top(model) = maximum(model.para[iaalt, ipcruise1:ipcruisen, 2])
+    mission_arrays(model) = (model.parm[:, 2], model.para[:, :, 2], model.pare[:, :, 2])
+
+    @testset "$range_nmi nmi, payload fraction $fraction" for (range_nmi, fraction) in
+            ((500, 0.5), (1000, 0.6))
+        free = off_design(range_nmi, fraction)
+        @test fly!(free)
+        @test top(free) > limit + 100
+
+        unlimited = off_design(range_nmi, fraction)
+        @test fly!(unlimited; max_cruise_altitude=Inf)
+        @test isequal(mission_arrays(unlimited), mission_arrays(free))
+
+        #a limit above the highest altitude changes nothing
+        high = off_design(range_nmi, fraction)
+        @test fly!(high; max_cruise_altitude=top(free) + 100)
+        #(to round-off: early weight iterations may exceed the limit)
+        @test high.para[iaCL, :, 2] == free.para[iaCL, :, 2]
+        @test high.parm[imPFEI, 2] ≈ free.parm[imPFEI, 2] rtol=1e-7
+        @test high.para[iaalt, :, 2] ≈ free.para[iaalt, :, 2] rtol=1e-7
+
+        limited = off_design(range_nmi, fraction)
+        @test fly!(limited; max_cruise_altitude=limit) #true: weight and altitude converged
+        @test top(limited) ≈ limit atol=0.1
+        CL = limited.para[iaCL, ipcruise1, 2]
+        @test CL < free.para[iaCL, ipcruise1, 2]
+
+        #lift equals weight (less buoyancy) at the start of cruise
+        ρ0 = limited.pare[ierho0, ipcruise1, 2]
+        ρcab = max(limited.parg[igpcabin], limited.pare[iep0, ipcruise1, 2]) / (TASOPT.RSL * TASOPT.TSL)
+        weight = limited.parg[igWMTO] * limited.para[iafracW, ipcruise1, 2] +
+            (ρcab - ρ0) * TASOPT.gee * limited.parg[igcabVol]
+        lift = 0.5 * ρ0 * limited.pare[ieu0, ipcruise1, 2]^2 * limited.wing.layout.S * CL
+        @test lift ≈ weight rtol=1e-4
+
+        #the same CL prescribed without a limit
+        prescribed = off_design(range_nmi, fraction)
+        prescribed.para[iaCL, cl_points, 2] .*= CL / ac.para[iaCL, ipcruise1, 1]
+        @test fly!(prescribed)
+        @test prescribed.parm[imPFEI, 2] ≈ limited.parm[imPFEI, 2] rtol=1e-6
+        @test top(prescribed) ≈ top(limited) rtol=1e-6
+    end
+
+    @test_throws ArgumentError fly_mission!(off_design(500, 0.5), 2;
+        opt_prescribed_cruise_parameter="altitude", max_cruise_altitude=limit, printTO=false)
+end
+
 @testset "takeoff! engine-out impossible" begin
     ac = load_default_model()
     size_aircraft!(ac; printiter=false);

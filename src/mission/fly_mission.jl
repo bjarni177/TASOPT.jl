@@ -1,5 +1,6 @@
 """
-    fly_mission!(ac, imission, itermax, initializes_engine, opt_prescribed_cruise_parameter, printTO)
+    fly_mission!(ac, imission; itermax, initializes_engine, opt_prescribed_cruise_parameter, printTO,
+        max_cruise_altitude)
 
 Runs the aircraft through the specified mission, computing and converging the fuel weight. Formerly, `fly_offdesign_mission!()`.
 
@@ -11,14 +12,20 @@ Runs the aircraft through the specified mission, computing and converging the fu
 - `initializes_engine::Boolean`: Use design case as initial guess for engine state if true
 - `opt_prescribed_cruise_parameter::String`: option for whether cruise altitude or lift coefficient is specified. Options are "altitude" or "lift_coefficient"
 - `printTO::Bool`: print takeoff convergence table if true
+- `max_cruise_altitude::Float64`: highest allowed cruise altitude (m), only with "CL". The prescribed CL is then an upper bound:
+  if the cruise would climb above this altitude, the CL of climb, cruise and descent is lowered until the highest cruise
+  altitude equals it. The lowered CL stays in `ac.para` of the mission. Default: `Inf` (no limit)
 **Outputs:**
-- Returns `true` if the weight loop and all engine points converged, `false` otherwise. Computed quantities are saved to `par` arrays of `aircraft` model for the mission selected
+- Returns `true` if the weight loop (including the altitude limit, within 0.1 m) and all engine points converged, `false` otherwise. Computed quantities are saved to `par` arrays of `aircraft` model for the mission selected
 
 """
 function fly_mission!(ac, imission = 1; itermax = 35, initializes_engine = true, 
-        opt_prescribed_cruise_parameter = "altitude", printTO = true)
+        opt_prescribed_cruise_parameter = "altitude", printTO = true, max_cruise_altitude = Inf)
     if ~ac.is_sized[1]
         error("Aircraft not sized. Please size the aircraft before running the mission.")
+    end
+    if isfinite(max_cruise_altitude) && !compare_strings(opt_prescribed_cruise_parameter, "CL")
+        throw(ArgumentError("fly_mission!: max_cruise_altitude requires opt_prescribed_cruise_parameter = \"CL\""))
     end
     
     #Extract aircraft components and storage arrays
@@ -225,6 +232,11 @@ function fly_mission!(ac, imission = 1; itermax = 35, initializes_engine = true,
 #---- no convergence yet
     Lconv = false
 
+    #Prescribed CLs, scaled down together if the cruise altitude exceeds its limit
+    cl_points = ipclimb1+1:ipdescentn-1
+    prescribed_CL = para[iaCL, cl_points]
+    CL_factor = 1.0
+
 # -------------------------------------------------------    
 #                   Weight loop
 # -------------------------------------------------------    
@@ -272,10 +284,25 @@ function fly_mission!(ac, imission = 1; itermax = 35, initializes_engine = true,
 
     errw = max(abs(errw1), abs(errw2), abs(errw3))
 
-    if (errw <= tolerW) 
+    h_top = maximum(view(para, iaalt, ipcruise1:ipcruisen))
+    altitude_converged = h_top <= max_cruise_altitude + 0.1 &&
+        (CL_factor == 1.0 || h_top >= max_cruise_altitude - 0.1)
+
+    if errw <= tolerW && altitude_converged
           Lconv = true
 
           break
+    end
+
+    #At nearly constant weight CL ∝ 1/ρ, so this moves the top of cruise to the limit
+    if isfinite(max_cruise_altitude)
+        ΔTatmos = parm[imDeltaTatm]
+        new_factor = min(1.0, CL_factor * atmos(h_top, ΔTatmos).ρ /
+            atmos(float(max_cruise_altitude), ΔTatmos).ρ)
+        if new_factor != CL_factor
+            CL_factor = new_factor
+            para[iaCL, cl_points] .= CL_factor .* prescribed_CL
+        end
     end
 
 #-----------------------------------------------------------------

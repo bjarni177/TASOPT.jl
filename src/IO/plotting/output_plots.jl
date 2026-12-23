@@ -1016,7 +1016,7 @@ function MomentShear(ac::aircraft)
 end
 
 """
-   PayloadRange(ac_og; Rpts, Ppts, plots_OEW, filename, itermax, initializes_engine, Ldebug, printTO)
+   PayloadRange(ac_og; Rpts, Ppts, plots_OEW, filename, itermax, initializes_engine, Ldebug, printTO, max_cruise_altitude)
 
 Function to plot a payload range diagram for an aircraft
 
@@ -1032,15 +1032,20 @@ Function to plot a payload range diagram for an aircraft
     - `specifying_cruise::String`: option for whether cruise altitude or lift coefficient is specified. Options are "altitude" or "lift_coefficient"
     - `Ldebug::Bool`: verbosity flag. false by default, hiding outputs as PR sweeps progress (Optional).
     - `printTO::Bool`: flag to control printing of take off information (Optional).
+    - `max_cruise_altitude::Float64`: highest allowed cruise altitude (m), only with "CL"; see `fly_mission!` (Optional).
 """
 function PayloadRange(ac_og::TASOPT.aircraft; 
     Rpts::Integer = 20, Ppts::Integer = 21, plots_OEW::Bool = false,
     filename::String = "", 
     itermax::Int64 = 35, initializes_engine::Bool = true, opt_prescribed_cruise_parameter = "CL",
-    Ldebug::Bool = false, printTO::Bool = true)
+    Ldebug::Bool = false, printTO::Bool = true, max_cruise_altitude = Inf)
 
     if !ac_og.is_sized[1]
         error("Aircraft $(ac_og.name) not sized. Please size aircraft before calling `PayloadRange()`.")
+    end
+    #checked here because the errors of the missions are caught below
+    if isfinite(max_cruise_altitude) && !compare_strings(opt_prescribed_cruise_parameter, "CL")
+        throw(ArgumentError("PayloadRange: max_cruise_altitude requires opt_prescribed_cruise_parameter = \"CL\""))
     end
 
     #Duplicate design mission as second aircraft, which will be modified
@@ -1082,11 +1087,12 @@ function PayloadRange(ac_og::TASOPT.aircraft;
             if Ldebug println("Checking for Range (nmi): ", convertDist(Range, "m", "nmi"), " and Pax = ", mWpay/convertForce(Wpax, "N", "lbf")) end
             #reset the aircraft to the design altitude and cruise CL since one is changed during fly_mission!() per opt_prescribed_cruise_parameter
             ac.para[iaalt,ipcruise1,2] = ac.para[iaalt,ipcruise1,1]
-            ac.para[iaCL,ipcruise1,2] = ac.para[iaCL,ipcruise1,1]
+            ac.para[iaCL,ipclimb1+1:ipdescentn-1,2] .= ac.para[iaCL,ipclimb1+1:ipdescentn-1,1]
             
             ac.parm[imWpay,2] = mWpay
             try
-                fly_mission!(ac, 2; itermax = itermax, initializes_engine = initializes_engine, opt_prescribed_cruise_parameter = opt_prescribed_cruise_parameter, printTO = printTO)
+                fly_mission!(ac, 2; itermax = itermax, initializes_engine = initializes_engine, opt_prescribed_cruise_parameter = opt_prescribed_cruise_parameter, printTO = printTO,
+                    max_cruise_altitude = max_cruise_altitude)
                 # fly_mission! success: store maxPay, break loop
                 mWfuel = ac.parm[imWfuel,2]
                 WTO = Wempty + mWpay + mWfuel

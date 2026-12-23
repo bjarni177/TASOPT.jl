@@ -79,7 +79,7 @@ documented_variables = Dict(
 
 @testset "design variables from file" begin
     dvars = design_variables(variables_toml, baseline)
-    @test length(dvars) == 22
+    @test length(dvars) == 20
     @test [v.name for v in dvars] == active_names
     for v in dvars
         spec = entry(variable_specs, v.name)
@@ -87,11 +87,11 @@ documented_variables = Dict(
         @test v.initial == documented_variables[v.name][1](baseline)
     end
 
-    switched_on = edited_toml(s -> entry(s, "cruise_tt4")["active"] = true, variables_toml)
+    switched_on = edited_toml(s -> entry(s, "takeoff_tt4")["active"] = true, variables_toml)
     @test [v.name for v in design_variables(switched_on, baseline)] ==
-          [s["name"] for s in variable_specs if s["active"] || s["name"] == "cruise_tt4"]
+          [s["name"] for s in variable_specs if s["active"] || s["name"] == "takeoff_tt4"]
 
-    for name in ("wing_aspect_ratio", "cruise_tt4")  # active and inactive
+    for name in ("wing_aspect_ratio", "takeoff_tt4")  # active and inactive
         renamed = edited_toml(s -> entry(s, name)["name"] = "unknown_variable", variables_toml)
         err = try design_variables(renamed, baseline) catch e; e end
         @test err isa ErrorException && occursin("unknown_variable", err.msg)
@@ -131,7 +131,7 @@ end
 
 @testset "constraints" begin
     cons = constraints(limits_toml)
-    @test length(cons) == 9
+    @test length(cons) == 10
     @test [c.name for c in cons] == [s["name"] for s in limit_specs]
     @test [c.tolerance for c in cons] == [s["tolerance"] for s in limit_specs]
     weights = Dict("max_span" => 25, "max_fuel_volume" => 10, "max_Tt3" => 5)
@@ -140,11 +140,12 @@ end
     ac = sized_baseline
     quantities = Dict(
         "max_span" => ac.wing.layout.span,
+        "max_cruise_altitude" => maximum(ac.para[iaalt, :, 1]),
         "min_top_of_climb_rate" => ac.para[iagamV, ipclimbn, 1] * ac.pare[ieu0, ipclimbn, 1],
         "max_Tt3" => maximum(ac.pare[ieTt3, :, 1]),
         "max_fan_diameter" => ac.parg[igdfan],
         "max_balanced_field_length" => ac.parm[imlBF, 1],
-        "max_fuel_volume" => ac.parg[igWfuel] / ac.parg[igWfmax],
+        "max_fuel_volume" => ac.parg[igWfuel] / (0.9 * ac.parg[igWfmax]),
         "fan_PR_le_LPC_PR" => ac.pare[iepif, ipcruise1, 1] / ac.pare[iepilc, ipcruise1, 1],
         "engine_inboard_of_break" => ac.wing.η_engine / ac.wing.layout.ηs,
         "engine_fuselage_clearance" => ac.wing.η_engine * ac.wing.layout.span / 2 /
@@ -157,7 +158,16 @@ end
     end
     # Signs as recorded in docs/baseline_jetA_sizing.md
     @test [c.name for (c, value) in zip(cons, g) if value > 0] ==
-          ["max_balanced_field_length", "max_fuel_volume"]
+          ["max_span", "max_balanced_field_length", "max_fuel_volume"]
+
+    # highest altitude of any point of the design mission
+    altitude = only(filter(c -> c.name == "max_cruise_altitude", cons))
+    @test entry(limit_specs, "max_cruise_altitude")["limit"] == 12496.8
+    @test altitude.tolerance == 1e-4
+    @test altitude.func(ac) <= 0
+    too_high = deepcopy(ac)
+    too_high.para[iaalt, ipcruisen, 1] = 13000.0
+    @test altitude.func(too_high) ≈ 13000.0 / 12496.8 - 1
 
     undocumented = edited_toml(s -> foreach(d -> delete!(d, "quantity"), s), limits_toml)
     @test [(c.name, c.tolerance, c.func(ac)) for c in constraints(undocumented)] ==
@@ -174,8 +184,8 @@ baseline_x = [v.initial for v in baseline_problem.design_variables]
 @testset "design vector scaling" begin
     lower = [v.lower for v in baseline_problem.design_variables]
     upper = [v.upper for v in baseline_problem.design_variables]
-    @test encode_design_vector(baseline_problem, lower) ≈ zeros(22)
-    @test encode_design_vector(baseline_problem, upper) ≈ ones(22)
+    @test encode_design_vector(baseline_problem, lower) ≈ zeros(20)
+    @test encode_design_vector(baseline_problem, upper) ≈ ones(20)
     @test decode_design_vector(baseline_problem, fill(0.25, 22)) ≈ lower .+ 0.25 .* (upper .- lower)
     @test decode_design_vector(baseline_problem, encode_design_vector(baseline_problem, baseline_x)) ≈ baseline_x
 end
@@ -183,7 +193,7 @@ end
 function expect_no_result(evaluation, model, status)
     @test evaluation.status == status
     @test isnan(evaluation.pfei)
-    @test length(evaluation.constraint_values) == 9 && all(isnan, evaluation.constraint_values)
+    @test length(evaluation.constraint_values) == 10 && all(isnan, evaluation.constraint_values)
     @test !evaluation.feasible
     @test model === nothing
 end

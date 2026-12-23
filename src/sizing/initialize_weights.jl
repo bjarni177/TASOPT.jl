@@ -21,7 +21,8 @@ function initialize_sizing_loop!(ac)
     Wpay = parm[imWpay]
     Wpaymax = parg[igWpaymax]
     Rangetot = parm[imRange]
-    freserve = parg[igfreserve]
+    # computed reserves (-1) are not known yet: assume 7 % of the trip fuel
+    freserve = parg[igfreserve] == -1 ? 0.07 : parg[igfreserve]
     neng = parg[igneng]
 
     # Extract layout parameters
