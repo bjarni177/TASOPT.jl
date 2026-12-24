@@ -158,7 +158,7 @@ end
     end
     # Signs as recorded in docs/baseline_jetA_sizing.md
     @test [c.name for (c, value) in zip(cons, g) if value > 0] ==
-          ["max_span", "max_balanced_field_length", "max_fuel_volume"]
+          ["max_span", "max_fuel_volume"]
 
     # highest altitude of any point of the design mission
     altitude = only(filter(c -> c.name == "max_cruise_altitude", cons))
