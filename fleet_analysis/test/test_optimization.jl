@@ -131,20 +131,24 @@ end
 
 @testset "constraints" begin
     cons = constraints(limits_toml)
-    @test length(cons) == 10
+    @test length(cons) == 11
     @test [c.name for c in cons] == [s["name"] for s in limit_specs]
     @test [c.tolerance for c in cons] == [s["tolerance"] for s in limit_specs]
     weights = Dict("max_span" => 25, "max_fuel_volume" => 10, "max_Tt3" => 5)
     @test [c.penalty_weight for c in cons] == [get(weights, c.name, 1) for c in cons]
 
     ac = sized_baseline
+    air_temperature(name) = entry(limit_specs, name)["air_temperature"]
     quantities = Dict(
         "max_span" => ac.wing.layout.span,
         "max_cruise_altitude" => maximum(ac.para[iaalt, :, 1]),
         "min_top_of_climb_rate" => ac.para[iagamV, ipclimbn, 1] * ac.pare[ieu0, ipclimbn, 1],
         "max_Tt3" => maximum(ac.pare[ieTt3, :, 1]),
         "max_fan_diameter" => ac.parg[igdfan],
-        "max_balanced_field_length" => ac.parm[imlBF, 1],
+        "max_hot_day_field_length" =>
+            hot_day_takeoff(ac, air_temperature("max_hot_day_field_length")).field_length,
+        "min_second_segment_climb" =>
+            hot_day_takeoff(ac, air_temperature("min_second_segment_climb")).climb_gradient,
         "max_fuel_volume" => ac.parg[igWfuel] / (0.9 * ac.parg[igWfmax]),
         "fan_PR_le_LPC_PR" => ac.pare[iepif, ipcruise1, 1] / ac.pare[iepilc, ipcruise1, 1],
         "engine_inboard_of_break" => ac.wing.η_engine / ac.wing.layout.ηs,
@@ -156,9 +160,9 @@ end
         ratio = quantities[spec["name"]] / spec["limit"]
         @test value ≈ (spec["kind"] == "max" ? ratio - 1 : 1 - ratio)
     end
-    # Signs as recorded in docs/baseline_jetA_sizing.md
+    # the unoptimized baseline violates these
     @test [c.name for (c, value) in zip(cons, g) if value > 0] ==
-          ["max_span", "max_fuel_volume"]
+          ["max_span", "max_hot_day_field_length", "min_second_segment_climb", "max_fuel_volume"]
 
     # highest altitude of any point of the design mission
     altitude = only(filter(c -> c.name == "max_cruise_altitude", cons))
@@ -176,6 +180,12 @@ end
     renamed = edited_toml(s -> s[1]["name"] = "unknown_constraint", limits_toml)
     err = try constraints(renamed) catch e; e end
     @test err isa ErrorException && occursin("unknown_constraint", err.msg)
+
+    for name in ("max_hot_day_field_length", "min_second_segment_climb")
+        incomplete = edited_toml(s -> delete!(entry(s, name), "air_temperature"), limits_toml)
+        err = try constraints(incomplete) catch e; e end
+        @test err isa ErrorException && occursin(name, err.msg)
+    end
 end
 
 baseline_problem = build_problem(baseline, design_variables(variables_toml, baseline), constraints(limits_toml))
@@ -193,7 +203,7 @@ end
 function expect_no_result(evaluation, model, status)
     @test evaluation.status == status
     @test isnan(evaluation.pfei)
-    @test length(evaluation.constraint_values) == 10 && all(isnan, evaluation.constraint_values)
+    @test length(evaluation.constraint_values) == 11 && all(isnan, evaluation.constraint_values)
     @test !evaluation.feasible
     @test model === nothing
 end

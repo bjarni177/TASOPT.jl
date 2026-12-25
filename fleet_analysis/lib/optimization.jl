@@ -2,6 +2,7 @@ using TASOPT, NLopt, TOML, CSV, Plots
 
 isdefined(Main, :igAR) || include(TASOPT.__TASOPTindices__)
 include("case_io.jl")
+include("takeoff.jl")
 
 struct OptimizationDesignVariable
     name::String
@@ -130,8 +131,10 @@ const CONSTRAINT_QUANTITIES = Dict(
         ac -> maximum(ac.pare[ieTt3, :, 1]), 5.0),
     "max_fan_diameter" => (
         ac -> ac.parg[igdfan], 1.0),
-    "max_balanced_field_length" => (
-        ac -> ac.parm[imlBF, 1], 1.0),
+    "max_hot_day_field_length" => (
+        (ac, air_temperature) -> hot_day_takeoff(ac, air_temperature).field_length, 1.0),
+    "min_second_segment_climb" => (
+        (ac, air_temperature) -> hot_day_takeoff(ac, air_temperature).climb_gradient, 1.0),
     "max_cruise_altitude" => (
         ac -> maximum(ac.para[iaalt, :, 1]), 1.0),
     "max_fuel_volume" => (
@@ -145,6 +148,9 @@ const CONSTRAINT_QUANTITIES = Dict(
         ac -> ac.wing.η_engine * ac.wing.layout.span / 2 /
             (ac.fuselage.layout.cross_section.radius + 0.5 * 1.3 * ac.parg[igdfan] + 1.0), 1.0),
 )
+
+# their quantity takes (ac, air_temperature), with the `air_temperature` [K] of the TOML entry
+const AIR_TEMPERATURE_CONSTRAINTS = ("max_hot_day_field_length", "min_second_segment_climb")
 
 """
     design_variables(spec_toml, ac)
@@ -181,6 +187,12 @@ function constraints(limits_toml)
         haskey(CONSTRAINT_QUANTITIES, name) || error("Unknown constraint \"$name\"")
         kind in ("max", "min") || error("Constraint \"$name\": kind must be \"max\" or \"min\"")
         quantity, penalty_weight = CONSTRAINT_QUANTITIES[name]
+        if name in AIR_TEMPERATURE_CONSTRAINTS
+            haskey(spec, "air_temperature") ||
+                error("Constraint \"$name\": missing key \"air_temperature\"")
+            hot_day_quantity, air_temperature = quantity, spec["air_temperature"]
+            quantity = ac -> hot_day_quantity(ac, air_temperature)
+        end
         func = kind == "max" ? ac -> quantity(ac) / limit - 1 : ac -> 1 - quantity(ac) / limit
         OptimizationConstraint(name, func, spec["tolerance"], penalty_weight)
     end
@@ -266,20 +278,19 @@ struct OptimizationResult
     model::Union{TASOPT.aircraft, Nothing}  # aircraft of `best`
     history::Vector{Evaluation}             # evaluations of this run
     evaluations::Int                        # including those of resumed runs
-    restarts::Int                           # optimizer restarts of this run
 end
 
 function write_history_header(io, problem)
-    columns = ["eval", "restart", "pfei", "best_feasible_pfei", "feasible", "status", "message",
+    columns = ["eval", "pfei", "best_feasible_pfei", "feasible", "status", "message",
         ("g_" * c.name for c in problem.constraints)...,
         (v.name for v in problem.design_variables)..., "eval_time_s"]
     println(io, join(columns, ","))
     flush(io)
 end
 
-function write_history_row(io, number, restart, evaluation, best_feasible_pfei, eval_time_s)
+function write_history_row(io, number, evaluation, best_feasible_pfei, eval_time_s)
     message = replace(evaluation.message, '"' => "\"\"", r"[\r\n]+" => " ")
-    fields = [number, restart, evaluation.pfei, best_feasible_pfei, evaluation.feasible,
+    fields = [number, evaluation.pfei, best_feasible_pfei, evaluation.feasible,
         evaluation.status, "\"$message\"", evaluation.constraint_values..., evaluation.x...,
         eval_time_s]
     println(io, join(fields, ","))
@@ -299,7 +310,6 @@ mutable struct OptimizationRun
     best_saved::Bool
     last_x::Vector{Float64}                     # scaled point of the last evaluation
     exception::Any                              # raised inside an NLopt callback
-    restart::Int                                # number of the current NLopt run, from 0
 end
 
 function save_best(run)
@@ -330,7 +340,7 @@ function evaluate_once!(run, x_scaled)
         run.best, run.best_model, run.best_saved = evaluation, model, false
     end
     best_feasible_pfei = run.best !== nothing && run.best.feasible ? run.best.pfei : NaN
-    write_history_row(run.history_io, run.evaluations, run.restart, evaluation,
+    write_history_row(run.history_io, run.evaluations, evaluation,
         best_feasible_pfei, eval_time_s)
     (first_feasible || length(run.history) % run.checkpoint_every == 0) && save_best(run)
     return evaluation
@@ -352,8 +362,8 @@ end
 
 """
     optimize_design(problem; algorithm = :LN_COBYLA, maxeval = 5000, ftol_rel = 1e-6,
-        start = nothing, history_file, checkpoint_dir, checkpoint_every = 250,
-        restart_gain = 1e-3) -> OptimizationResult
+        start = nothing, history_file, checkpoint_dir, checkpoint_every = 250)
+        -> OptimizationResult
 
 Minimize the design-mission PFEI with `:LN_COBYLA` (explicit constraints) or
 `:LN_NELDERMEAD` (penalized objective). Every evaluation is appended to `history_file`;
@@ -362,16 +372,9 @@ the best design is saved in `checkpoint_dir`.
 `start` is `nothing` (initial values of the design variables), an `aircraft` (warm start
 from its design-variable values) or a `Checkpoint` (resume, appending to `history_file`).
 `maxeval` counts the evaluations of this run only.
-
-Both algorithms can stop before an optimum. They are therefore restarted with their initial
-steps: once, and then as long as the last restart lowered the objective by at least
-`restart_gain` (relative). Nelder-Mead restarts at its minimizer, with the penalized objective;
-COBYLA at the best design, with the PFEI of the best feasible design.
-`restart_gain = Inf` disables restarts. `maxeval` is the total over all restarts.
 """
 function optimize_design(problem; algorithm = :LN_COBYLA, maxeval = 5000, ftol_rel = 1e-6,
-        start = nothing, history_file, checkpoint_dir, checkpoint_every = 250,
-        restart_gain = 1e-3)
+        start = nothing, history_file, checkpoint_dir, checkpoint_every = 250)
     algorithm in (:LN_COBYLA, :LN_NELDERMEAD) || error("Unsupported algorithm $algorithm")
     variables = problem.design_variables
 
@@ -395,10 +398,10 @@ function optimize_design(problem; algorithm = :LN_COBYLA, maxeval = 5000, ftol_r
         append || write_history_header(history_io, problem)
         settings = Dict{String, Any}("algorithm" => String(algorithm), "maxeval" => maxeval,
             "ftol_rel" => ftol_rel, "checkpoint_every" => checkpoint_every,
-            "design_iter" => problem.design_iter, "restart_gain" => restart_gain)
+            "design_iter" => problem.design_iter)
         run = OptimizationRun(problem, history_io, checkpoint_dir, checkpoint_every,
             settings, previous_evaluations, Evaluation[], nothing, nothing, false,
-            Float64[], nothing, 0)
+            Float64[], nothing)
         if start isa Checkpoint
             run.best = Evaluation(start.x, start.pfei, start.constraint_values,
                 start.feasible, :ok, "")
@@ -429,33 +432,11 @@ function optimize_design(problem; algorithm = :LN_COBYLA, maxeval = 5000, ftol_r
         # round-off in the scaling can put a value on a bound just outside [0, 1]
         x_scaled = clamp.(encode_design_vector(problem, x_start), 0.0, 1.0)
         opt.maxeval = maxeval
-        previous_objective = Inf    # of the run before, so at the start point of this one
-        local return_code
-        while true
-            objective, x_scaled, return_code = NLopt.optimize(opt, x_scaled)
-            run.exception === nothing || throw(run.exception)
-            if algorithm == :LN_COBYLA && run.best !== nothing
-                # COBYLA can return a point just outside the constraint tolerances
-                x_scaled = clamp.(encode_design_vector(problem, run.best.x), 0.0, 1.0)
-                objective = run.best.feasible ? run.best.pfei : Inf
-            end
-            gained = isfinite(objective) &&
-                objective <= previous_objective * (1 - restart_gain)
-            (isfinite(restart_gain) && return_code ∉ (:MAXEVAL_REACHED, :FORCED_STOP) &&
-                (run.restart == 0 || gained)) || break
-            remaining = maxeval - length(run.history)
-            if remaining <= 0
-                return_code = :MAXEVAL_REACHED
-                break
-            end
-            previous_objective = objective
-            run.restart += 1
-            # NLopt also counts a start point that is not evaluated again
-            opt.maxeval = remaining + (x_scaled == run.last_x)
-        end
+        _, _, return_code = NLopt.optimize(opt, x_scaled)
+        run.exception === nothing || throw(run.exception)
         save_best(run)
         return OptimizationResult(return_code, run.best, run.best_model, run.history,
-            run.evaluations, run.restart)
+            run.evaluations)
     finally
         close(history_io)
     end

@@ -113,7 +113,6 @@ function expect_metadata(meta, problem, result, limits)
     @test meta["result"]["pfei"] == result.best.pfei
     @test meta["result"]["return_code"] == String(result.return_code)
     @test meta["result"]["evaluations"] == result.evaluations
-    @test meta["result"]["restarts"] == result.restarts
     @test meta["result"]["failed_evaluations"] == count(e -> e.status != :ok, result.history)
     @test meta["optimizer"] == merge(save_settings, Dict("design_iter" => 50))
 
@@ -236,9 +235,6 @@ end
     limits = two_limit_toml(5.0, sized_baseline.parg[igdfan] / 0.995)
     case_dir, problem, result, offdesign_rows = optimized_case(limits; maxeval = 1)
     @test !result.best.feasible
-    result = OptimizationResult(result.return_code, result.best, result.model,
-        result.history, result.evaluations, 3)  # a restarted run
-
     withenv("PATH" => mktempdir()) do
         save_case(case_dir, problem, result, offdesign_rows; baseline_toml,
             constraints_toml = limits, start_time = name_time, wall_time_s = 12.5,
@@ -255,7 +251,7 @@ end
 
     # nothing to save without a converged design: fails before writing any file
     empty_dir = mktempdir()
-    nothing_found = OptimizationResult(:FAILURE, nothing, nothing, Evaluation[], 0, 0)
+    nothing_found = OptimizationResult(:FAILURE, nothing, nothing, Evaluation[], 0)
     @test_throws ErrorException save_case(empty_dir, problem, nothing_found, offdesign_rows;
         baseline_toml, constraints_toml = limits, start_time = name_time, wall_time_s = 12.5,
         settings = save_settings)

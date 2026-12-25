@@ -2534,6 +2534,7 @@ function tfoper!(gee, M0, T0, p0, a0, Tref, pref,
                         u6_ml = (ht5_ml - h6_ml) / u6tmp
                         u6_mh = (ht5_mh - h6_mh) / u6tmp
                         u6_Tb = (ht5_Tb - h6_Tb) / u6tmp
+                        u6_Pc = (ht5_Pc - h6_Pc) / u6tmp
                         u6_Mi = (ht5_Mi - h6_Mi) / u6tmp
                   end
 

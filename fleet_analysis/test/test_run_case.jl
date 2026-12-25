@@ -26,8 +26,7 @@ function case_toml(edit! = identity; limits = span_limit_toml(40.0), range_nmi =
         "overrides" => Dict{String, Any}("Mission" =>
             Dict{String, Any}("range" => ["$range_nmi.0 nmi"])),
         "optimizer" => Dict{String, Any}("algorithm" => "LN_NELDERMEAD", "maxeval" => 6,
-            "ftol_rel" => 1e-6, "design_iter" => 50, "checkpoint_every" => 250,
-            "restart_gain" => 1e-3),
+            "ftol_rel" => 1e-6, "design_iter" => 50, "checkpoint_every" => 250),
         "offdesign" => Dict{String, Any}("step_nmi" => 3000, "ceiling" => 12496.8,
             "load_factor" => 0.8))
     edit!(case)
@@ -124,8 +123,6 @@ complete_dir = Ref("")
     @test all(r.payload_N ≈ 0.8 * meta["payload_N"] for r in sweep)  # 152 of 190 pax
     @test row.above_ceiling == false
     @test all(r.max_altitude_m <= 12496.8 + 0.1 for r in sweep if r.converged)
-    @test meta["result"]["restarts"] ==
-          maximum(r.restart for r in read_history(joinpath(case_dir, "history.csv")))
     expect_index_row(row, case_dir)
 end
 
@@ -153,6 +150,7 @@ end
         (c -> c["desing_variables"] = "x") => "desing_variables",
         (c -> c["optimizer"]["max_eval"] = 3) => "max_eval",
         (c -> c["offdesign"]["step"] = 3) => "step",
+        (c -> c["optimizer"]["restart_gain"] = 1e-3) => "restart_gain",
     ]
     for (edit!, name) in invalid
         outputs_dir = new_outputs_dir()
@@ -164,7 +162,6 @@ end
 
     # no defaults: every key except start is required
     for edit! in (c -> delete!(c, "constraints"), c -> delete!(c["optimizer"], "maxeval"),
-            c -> delete!(c["optimizer"], "restart_gain"),
             c -> delete!(c["offdesign"], "ceiling"))
         outputs_dir = new_outputs_dir()
         err = thrown(() -> run_case(case_toml(edit!); outputs_dir, figures = false))
@@ -207,17 +204,6 @@ end
     @test all(r.max_altitude_m <= 9000.0 + 0.1 for r in sweep if r.converged)
     @test abspath(row.start_file) == abspath(start_file)
     expect_index_row(row, case_dir)
-end
-
-@testset "restart setting of the case" begin
-    # a loose tolerance stops early; no gain can reach 10, so exactly one restart
-    case = case_toml() do c
-        merge!(c["optimizer"], Dict("ftol_rel" => 0.1, "maxeval" => 60, "restart_gain" => 10.0))
-    end
-    case_dir = run_case(case; outputs_dir = new_outputs_dir(), figures = false)
-    meta = TOML.parsefile(joinpath(case_dir, "metadata.toml"))
-    @test meta["result"]["restarts"] == 1
-    @test meta["optimizer"]["restart_gain"] == 10.0
 end
 
 @testset "no converged design" begin
@@ -312,8 +298,7 @@ end
     @test sort(collect(keys(case))) == ["baseline", "constraints", "design_variables",
         "offdesign", "optimizer", "overrides"]
     @test case["optimizer"] == Dict("algorithm" => "LN_COBYLA", "maxeval" => 50000,
-        "ftol_rel" => 1e-6, "design_iter" => 50, "checkpoint_every" => 250,
-        "restart_gain" => 1e-4)
+        "ftol_rel" => 1e-6, "design_iter" => 50, "checkpoint_every" => 250)
     @test case["offdesign"] == Dict("step_nmi" => 250, "ceiling" => 12496.8,
         "load_factor" => 0.8)
     @test case["overrides"] == Dict("Mission" => Dict("range" => ["$range_nmi.0 nmi"]))
@@ -327,4 +312,32 @@ end
         constraints(path("constraints")))
     @test [v.name for v in problem.design_variables] == active_names
     @test [c.name for c in problem.constraints] == [s["name"] for s in limit_specs]
+end
+
+@testset "LCH4 differs from Jet-A only in the fuel" begin
+    toml(path...) = TOML.parsefile(joinpath(fleet_dir, path...))
+    lch4_file = joinpath(config_dir, "baseline_LCH4.toml")
+    baselines = [toml("config", "baseline_$fuel.toml") for fuel in ("LCH4", "jetA")]
+    foreach(d -> foreach(k -> delete!(d, k), ("Fuel", "Aircraft Description")), baselines)
+    @test baselines[1] == baselines[2]
+    cases = [toml("cases", "$(fuel)_design_ranges.toml") for fuel in ("LCH4", "jetA")]
+    foreach(c -> (delete!(c, "baseline"); delete!(c["overrides"]["Mission"], "range")), cases)
+    @test cases[1] == cases[2]
+
+    ac = read_aircraft_model(lch4_file; templatefile = lch4_file)
+    @test endswith(case_name(ac, now(UTC)), "_LCH4_P190_R3000nmi_M080_bth-al-pu32-nohx")
+    @test isempty(ac.engine.heat_exchangers)
+    @test all(ac.pare[iehvapcombustor, :, 1] .== 492.6e3)
+    size_aircraft!(ac; iter = 50, printiter = false)
+    @test ac.fuse_tank.hvap ≈ 492.6e3 rtol = 1e-2
+    @test ac.fuse_tank.placement == "both"
+end
+
+@testset "shipped cases have the required keys" begin
+    for file in readdir(joinpath(fleet_dir, "cases"); join = true)
+        case = TOML.parsefile(file)
+        @test check_keys(case, CASE_KEYS, file; optional = ("start",)) === nothing
+        @test check_keys(case["optimizer"], OPTIMIZER_KEYS, file) === nothing
+        @test check_keys(case["offdesign"], OFFDESIGN_KEYS, file) === nothing
+    end
 end

@@ -189,16 +189,17 @@ function sizing_rows(ac)
     ]
 end
 
-# PFEI, or with `efficiency` its inverse PFEE, and fuel burned against range; flagged points
-# get their own marker
+# PFEI, or with `efficiency` PFEE [kg km per MJ of fuel, lower heating value], and fuel burned
+# against range; flagged points get their own marker
 function plot_offdesign(rows, figure_file; efficiency = false)
     range_nmi = [r.range_nmi for r in rows]
     flags = [
         ("Over MTOW or fuel capacity", [r.converged && !r.feasible for r in rows], :xcross, 9),
-        ("Negative cruise distance", [r.negative_cruise for r in rows], :utriangle, 7),
+        ("No cruise segment", [r.no_cruise for r in rows], :utriangle, 7),
         ("Altitude limited", [r.altitude_limited for r in rows], :diamond, 5),
     ]
-    energy = efficiency ? ("PFEE = 1/PFEI", [1 / r.pfei for r in rows], :bottomright) :
+    energy = efficiency ?
+        ("PFEE [kg km/MJ]", [1000 / (TASOPT.gee * r.pfei) for r in rows], :bottomright) :
         ("PFEI", [r.pfei for r in rows], :topright)
     panels = map((energy,
             ("Fuel burned [kg]", [r.fuel_burned_N / TASOPT.gee for r in rows], :topleft))) do (label, y, legend)
@@ -298,7 +299,6 @@ function save_case(case_dir, problem, result, offdesign_rows; baseline_toml,
             "pfei" => best.pfei,
             "return_code" => String(result.return_code),
             "evaluations" => result.evaluations,
-            "restarts" => result.restarts,
             "failed_evaluations" => count(e -> e.status != :ok, result.history)),
         "optimizer" => merge(settings, Dict("design_iter" => problem.design_iter)),
         "design_variable" => [Dict("name" => v.name, "value" => value, "lower" => v.lower,

@@ -1054,7 +1054,10 @@ function PayloadRange(ac_og::TASOPT.aircraft;
     para = cat(ac_og.para[:,:,1], ac_og.para[:,:,1], dims=3)
     ac = aircraft(ac_og.name, ac_og.description,
     ac_og.options, ac_og.parg, parm, para, pare, [true], 
-    ac_og.fuselage, ac_og.fuse_tank, ac_og.wing, ac_og.htail, ac_og.vtail, ac_og.engine, ac_og.landing_gear)
+    ac_og.fuselage, deepcopy(ac_og.fuse_tank), ac_og.wing, ac_og.htail, ac_og.vtail, ac_og.engine, ac_og.landing_gear)
+    # per-mission tank temperature; empty without a fuselage tank
+    TSLtank = ac.fuse_tank.TSLtank
+    isempty(TSLtank) || (ac.fuse_tank.TSLtank = [TSLtank[1], TSLtank[1]])
 
     for HX in ac.engine.heat_exchangers
         HX.HXgas_mission = cat(HX.HXgas_mission[:,1], HX.HXgas_mission[:,1], dims=2)
@@ -1086,8 +1089,10 @@ function PayloadRange(ac_og::TASOPT.aircraft;
         for mWpay = Payloads
             if Ldebug println("Checking for Range (nmi): ", convertDist(Range, "m", "nmi"), " and Pax = ", mWpay/convertForce(Wpax, "N", "lbf")) end
             #reset the aircraft to the design altitude and cruise CL since one is changed during fly_mission!() per opt_prescribed_cruise_parameter
+            #and to the design cruise Mach number, which is lowered on short missions
             ac.para[iaalt,ipcruise1,2] = ac.para[iaalt,ipcruise1,1]
             ac.para[iaCL,ipclimb1+1:ipdescentn-1,2] .= ac.para[iaCL,ipclimb1+1:ipdescentn-1,1]
+            ac.para[iaMach,ipcruise1:ipcruisen,2] .= ac.para[iaMach,ipcruise1:ipcruisen,1]
             
             ac.parm[imWpay,2] = mWpay
             try

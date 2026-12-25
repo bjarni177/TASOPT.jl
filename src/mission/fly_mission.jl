@@ -15,6 +15,12 @@ Runs the aircraft through the specified mission, computing and converging the fu
 - `max_cruise_altitude::Float64`: highest allowed cruise altitude (m), only with "CL". The prescribed CL is then an upper bound:
   if the cruise would climb above this altitude, the CL of climb, cruise and descent is lowered until the highest cruise
   altitude equals it. The lowered CL stays in `ac.para` of the mission. Default: `Inf` (no limit)
+
+If climb and descent do not fit into the mission range, both are cut off at a lower top of climb, where the cruise
+distance is zero (within 1 m). The CL stays the same, so the cruise Mach number is lower; the climb throttle is that of
+the full cruise altitude. The lowered altitude and Mach number of the cruise points stay in `ac.para` of the mission
+and must be reset before another range is flown with the same mission index.
+
 **Outputs:**
 - Returns `true` if the weight loop (including the altitude limit, within 0.1 m) and all engine points converged, `false` otherwise. Computed quantities are saved to `par` arrays of `aircraft` model for the mission selected
 
@@ -237,10 +243,18 @@ function fly_mission!(ac, imission = 1; itermax = 35, initializes_engine = true,
     prescribed_CL = para[iaCL, cl_points]
     CL_factor = 1.0
 
+    #Short mission: no room for a cruise segment, so the top of climb is lowered
+    short_mission = false
+    altitude = previous_altitude = previous_distance = Tt4_climb = 0.0
+    slope = -100.0 #m of cruise per m of altitude
+    distance_tolerance = 1.0 #m
+
 # -------------------------------------------------------    
 #                   Weight loop
 # -------------------------------------------------------    
-  @inbounds for  iterw = 1:itermax
+  iterw = 0
+  @inbounds while iterw < itermax
+    iterw += 1
 
     if iterw == itermax
         println("Reached max iterations in weight sizing loop!")
@@ -252,7 +266,13 @@ function fly_mission!(ac, imission = 1; itermax = 35, initializes_engine = true,
     end
 
     # Calculate start-of-cruise altitude or CL from each other by ensuring L=W
-    calculate_cruise_altitude_or_CL!(opt_prescribed_cruise_parameter, WMTO, ac, imission)
+    if short_mission
+        lower_top_of_climb!(ac, imission, altitude)
+        #The climb Tt4 is interpolated from this value; the lower Tt4 of level flight down here would throttle the climb
+        pare[ieTt4, ipcruise1] = Tt4_climb
+    else
+        calculate_cruise_altitude_or_CL!(opt_prescribed_cruise_parameter, WMTO, ac, imission)
+    end
     
     if !(options.has_wing_fuel) #If fuel is stored in the fuselage
         #Analyze pressure evolution in tank and store the vented mass flow rate
@@ -285,17 +305,39 @@ function fly_mission!(ac, imission = 1; itermax = 35, initializes_engine = true,
     errw = max(abs(errw1), abs(errw2), abs(errw3))
 
     h_top = maximum(view(para, iaalt, ipcruise1:ipcruisen))
-    altitude_converged = h_top <= max_cruise_altitude + 0.1 &&
+    altitude_converged = short_mission || h_top <= max_cruise_altitude + 0.1 &&
         (CL_factor == 1.0 || h_top >= max_cruise_altitude - 0.1)
 
-    if errw <= tolerW && altitude_converged
+    distance = para[iaRange, ipcruisen] - para[iaRange, ipcruise1]
+    distance_converged = distance >= -distance_tolerance &&
+        (!short_mission || distance <= distance_tolerance)
+
+    if errw <= tolerW && altitude_converged && distance_converged
           Lconv = true
 
           break
     end
 
+    #Secant steps on the altitude until the cruise distance is zero
+    if short_mission || (errw <= tolerW && altitude_converged)
+        if !short_mission
+            short_mission = true
+            iterw = 0 #new budget of iterations
+            Tt4_climb = pare[ieTt4, ipcruise1]
+            altitude = para[iaalt, ipcruise1]
+            previous_altitude, previous_distance = para[iaalt, iptakeoff], Rangetot
+            @warn "Short mission: the altitude and Mach number of the cruise points in `ac.para` are lowered. Reset them before another range is flown with the same mission index." maxlog=1
+        end
+        if altitude != previous_altitude
+            #a 3 degree descent alone gives a slope of -19
+            slope = clamp((distance - previous_distance) / (altitude - previous_altitude), -1e3, -10.0)
+        end
+        previous_altitude, previous_distance = altitude, distance
+        altitude -= distance / slope
+    end
+
     #At nearly constant weight CL ∝ 1/ρ, so this moves the top of cruise to the limit
-    if isfinite(max_cruise_altitude)
+    if isfinite(max_cruise_altitude) && !short_mission
         ΔTatmos = parm[imDeltaTatm]
         new_factor = min(1.0, CL_factor * atmos(h_top, ΔTatmos).ρ /
             atmos(float(max_cruise_altitude), ΔTatmos).ρ)
@@ -322,6 +364,30 @@ function fly_mission!(ac, imission = 1; itermax = 35, initializes_engine = true,
     end
 
 return Lconv && engines_converged
+end
+
+"""
+    lower_top_of_climb!(ac, imission, altitude)
+
+Sets the start of cruise of a short mission to `altitude` (m). The cruise Mach number follows from lift = weight at the
+unchanged CL. Updates the ambient conditions and the fuselage drag.
+"""
+function lower_top_of_climb!(ac, imission, altitude)
+    parg, parm, para, pare, _, fuse, _, wing, _, _, _ = unpack_ac(ac, imission)
+    ip = ipcruise1
+
+    para[iaalt, ip] = altitude
+    set_ambient_conditions!(ac, ip, im = imission)
+
+    ρ0 = pare[ierho0, ip]
+    ρcab = max(parg[igpcabin], pare[iep0, ip]) / (RSL * TSL)
+    BW = parg[igWMTO] * para[iafracW, ip] + (ρcab - ρ0) * gee * parg[igcabVol] # Weight including buoyancy
+    V = sqrt(2 * BW / (ρ0 * wing.layout.S * para[iaCL, ip]))
+    para[iaMach, ipcruise1:ipcruisen] .= V / pare[iea0, ip]
+
+    set_ambient_conditions!(ac, ip, im = imission) #flight speed at the new Mach number
+    fuselage_drag!(fuse, parm, para, ip)
+    broadcast_fuselage_drag!(para, ip)
 end
 
 """

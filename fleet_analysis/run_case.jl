@@ -7,8 +7,7 @@ include(joinpath(@__DIR__, "lib", "offdesign.jl"))
 # every key of a case TOML is required, except `start`
 const CASE_KEYS = ("baseline", "design_variables", "constraints", "overrides", "optimizer",
     "offdesign")
-const OPTIMIZER_KEYS = ("algorithm", "maxeval", "ftol_rel", "design_iter", "checkpoint_every",
-    "restart_gain")
+const OPTIMIZER_KEYS = ("algorithm", "maxeval", "ftol_rel", "design_iter", "checkpoint_every")
 const OFFDESIGN_KEYS = ("step_nmi", "ceiling", "load_factor")
 
 function check_keys(table, required, table_name; optional = ())
@@ -135,8 +134,7 @@ function run_case(case_toml; resume = nothing,
         result = optimize_design(problem; algorithm = Symbol(optimizer["algorithm"]),
             maxeval = optimizer["maxeval"], ftol_rel = optimizer["ftol_rel"], start,
             history_file, checkpoint_dir = case_file("checkpoint"),
-            checkpoint_every = optimizer["checkpoint_every"],
-            restart_gain = optimizer["restart_gain"])
+            checkpoint_every = optimizer["checkpoint_every"])
         row = merge(row, (return_code = String(result.return_code),
             evaluations = result.evaluations))
 

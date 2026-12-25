@@ -1,7 +1,7 @@
 # Fixtures (sized_baseline, model_snapshot, changed_paths) come from test_optimization.jl
 off_columns = (:range_nmi, :range_m, :payload_N, :pfei, :fuel_burned_N, :fuel_N, :reserve_N, :WTO_N,
     :cruise_altitude_m, :cruise_CL, :cruise_distance_m, :max_altitude_m, :climb_rate_m_s,
-    :feasible, :converged, :negative_cruise, :altitude_limited, :message)
+    :feasible, :converged, :no_cruise, :altitude_limited, :message)
 result_columns = off_columns[4:13]
 
 design_range_m = sized_baseline.parm[imRange, 1]
@@ -17,7 +17,7 @@ end
 function expect_no_mission(row)
     @test !row.converged
     @test all(isnan(row[name]) for name in result_columns)
-    @test !row.feasible && !row.negative_cruise && !row.altitude_limited
+    @test !row.feasible && !row.no_cruise && !row.altitude_limited
 end
 
 @testset "off-design range grid" begin
@@ -43,8 +43,12 @@ end
     @test design.fuel_N > 0.9 * sized_baseline.parg[igWfmax] + 1
     @test !design.feasible
     @test row_at(1000).feasible
-    @test row_at(250).negative_cruise && row_at(250).feasible
-    @test !row_at(500).negative_cruise
+    # climb and descent alone fill 250 nmi
+    short = row_at(250)
+    @test short.no_cruise && short.feasible
+    @test abs(short.cruise_distance_m) <= 1
+    @test short.max_altitude_m < row_at(500).max_altitude_m
+    @test !row_at(500).no_cruise
 
     # column definitions, against the same mission flown directly
     ac = deepcopy(sized_baseline)

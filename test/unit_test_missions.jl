@@ -47,22 +47,24 @@ end
     @test TASOPT.structures.caps_fit_in_box(ac.wing)
 end
 
+#mission 2 of a copy of `ac`: the design mission with another range and payload
+function off_design_model(ac, range_nmi, payload_fraction)
+    model = deepcopy(ac)
+    model.parm[:, 2] .= model.parm[:, 1]
+    model.para[:, :, 2] .= model.para[:, :, 1]
+    model.pare[:, :, 2] .= model.pare[:, :, 1]
+    model.parm[imRange, 2] = range_nmi * 1852
+    model.parm[imWpay, 2] *= payload_fraction
+    return model
+end
+
 @testset "maximum cruise altitude" begin
     ac = load_default_model()
     size_aircraft!(ac; printiter=false)
     limit = 41000 * 0.3048
     cl_points = ipclimb1+1:ipdescentn-1
 
-    #mission 2: the design mission with another range and payload
-    function off_design(range_nmi, payload_fraction)
-        model = deepcopy(ac)
-        model.parm[:, 2] .= model.parm[:, 1]
-        model.para[:, :, 2] .= model.para[:, :, 1]
-        model.pare[:, :, 2] .= model.pare[:, :, 1]
-        model.parm[imRange, 2] = range_nmi * 1852
-        model.parm[imWpay, 2] *= payload_fraction
-        return model
-    end
+    off_design(range_nmi, payload_fraction) = off_design_model(ac, range_nmi, payload_fraction)
     fly!(model; kwargs...) = fly_mission!(model, 2;
         opt_prescribed_cruise_parameter="CL", printTO=false, kwargs...)
     top(model) = maximum(model.para[iaalt, ipcruise1:ipcruisen, 2])
@@ -110,6 +112,66 @@ end
 
     @test_throws ArgumentError fly_mission!(off_design(500, 0.5), 2;
         opt_prescribed_cruise_parameter="altitude", max_cruise_altitude=limit, printTO=false)
+end
+
+@testset "short missions" begin
+    ac = load_default_model()
+    size_aircraft!(ac; printiter=false)
+    fly!(model; parameter="CL", kwargs...) = fly_mission!(model, 2;
+        opt_prescribed_cruise_parameter=parameter, printTO=false, kwargs...)
+    function flown(range_nmi; parameter="CL")
+        model = off_design_model(ac, range_nmi, 1.0)
+        @test fly!(model; parameter)
+        return model
+    end
+    cruise_distance(model) = model.para[iaRange, ipcruisen, 2] - model.para[iaRange, ipcruise1, 2]
+    top(model) = model.para[iaalt, ipcruise1, 2]
+
+    long_tops = Dict(parameter => top(flown(1000; parameter)) for parameter in ("CL", "altitude"))
+    short_tops = Dict{Tuple{Int, String}, Float64}()
+    @testset "$range_nmi nmi, prescribed $parameter" for (range_nmi, parameter) in
+            ((50, "CL"), (150, "CL"), (150, "altitude"))
+        model = flown(range_nmi; parameter)
+        @test cruise_distance(model) ≈ 0 atol=1
+        @test model.para[iaRange, ipdescentn, 2] ≈ range_nmi * 1852
+        @test maximum(model.para[iaalt, :, 2]) ≈ top(model) atol=1
+        @test top(model) < long_tops[parameter]
+        @test model.para[iaMach, ipcruise1, 2] < ac.para[iaMach, ipcruise1, 1]
+        parameter == "CL" && @test model.para[iaCL, ipcruise1, 2] == ac.para[iaCL, ipcruise1, 1]
+        short_tops[(range_nmi, parameter)] = top(model)
+    end
+    @test short_tops[(50, "CL")] < short_tops[(150, "CL")]
+
+    #the climb is not throttled back to the level-flight setting at the lower altitude
+    @test flown(100).pare[ieTt4, ipclimbn, 2] ≈ flown(400).pare[ieTt4, ipclimbn, 2] atol=2
+
+    #fuel burn is continuous where the cruise segment disappears, at range R0
+    R0 = 400 - cruise_distance(flown(400)) / 1852
+    models = [flown(R0 + offset) for offset in (-6, -2, 2, 6)]
+    @test all(abs(cruise_distance(model)) <= 1 for model in models[1:2])
+    burn = [model.parm[imWfuel, 2] - model.parm[imWfres, 2] for model in models]
+    below, across, above = diff(burn) ./ 4 #per nmi
+    @test 0.99 * min(below, above) <= across <= 1.01 * max(below, above)
+
+    limited = off_design_model(ac, 150, 0.3)
+    @test fly!(limited; max_cruise_altitude=41000 * 0.3048)
+    @test cruise_distance(limited) ≈ 0 atol=1
+
+    #mission 2 flown again after a short mission, reset as in PayloadRange
+    model = flown(1000)
+    PFEI = model.parm[imPFEI, 2]
+    altitude, Mach = model.para[iaalt, :, 2], model.para[iaMach, :, 2]
+    model.parm[imRange, 2] = 150 * 1852
+    @test fly!(model)
+    @test cruise_distance(model) ≈ 0 atol=1
+    model.para[iaalt, ipcruise1, 2] = model.para[iaalt, ipcruise1, 1]
+    model.para[iaCL, ipclimb1+1:ipdescentn-1, 2] .= model.para[iaCL, ipclimb1+1:ipdescentn-1, 1]
+    model.para[iaMach, ipcruise1:ipcruisen, 2] .= model.para[iaMach, ipcruise1:ipcruisen, 1]
+    model.parm[imRange, 2] = 1000 * 1852
+    @test fly!(model)
+    @test model.parm[imPFEI, 2] ≈ PFEI rtol=1e-7
+    @test model.para[iaalt, :, 2] ≈ altitude rtol=1e-7
+    @test model.para[iaMach, :, 2] ≈ Mach rtol=1e-7
 end
 
 @testset "takeoff! engine-out impossible" begin

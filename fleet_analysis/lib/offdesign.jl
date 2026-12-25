@@ -23,7 +23,8 @@ end
 Fly the sized aircraft `ac` with `payload_N` over multiples of `step_nmi` below the design
 range, then at the design range. Returns one `NamedTuple` per range (SI units unless named
 otherwise). The cruise CL is lowered where needed to stay at or below `ceiling` [m]
-(`altitude_limited`). `ac` is not modified.
+(`altitude_limited`). Where climb and descent fill the whole range, the top of climb is lower
+and there is no cruise segment (`no_cruise`). `ac` is not modified.
 """
 function offdesign_sweep(ac; step_nmi = 250, ceiling = 12496.8,
         payload_N = ac.parm[imWpay, 1])
@@ -58,6 +59,7 @@ function offdesign_sweep(ac; step_nmi = 250, ceiling = 12496.8,
         WTO_N = result(parm[imWTO])
         cruise_distance_m = result(para[iaRange, ipcruisen] - para[iaRange, ipcruise1])
         max_altitude_m = result(maximum(view(para, iaalt, :)))
+        no_cruise = cruise_distance_m <= 1
 
         (
             range_nmi = range_m / 1852,
@@ -77,8 +79,9 @@ function offdesign_sweep(ac; step_nmi = 250, ceiling = 12496.8,
             feasible = WTO_N <= model.parg[igWMTO] + 1.0 &&
                 fuel_N <= usable_fuel_capacity(model) + 1.0,
             converged = converged,
-            negative_cruise = cruise_distance_m < 0,
-            altitude_limited = result(para[iaCL, ipcruise1]) <
+            no_cruise = no_cruise,
+            # the top of climb of a short mission is below the ceiling
+            altitude_limited = !no_cruise && result(para[iaCL, ipcruise1]) <
                 ac.para[iaCL, ipcruise1, 1] * (1 - 1e-6),
             message = message,
         )
